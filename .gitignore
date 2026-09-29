@@ -1,5 +1,2 @@
-node_modules/
-
-# Secrets — never commit
-backend/.env
-
+`node_modules/
+ni
