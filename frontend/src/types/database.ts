@@ -8,7 +8,12 @@ export type Profile = {
 };
 
 export type Chat = { id: string; created_by: string; created_at: string };
-export type ChatMember = { chat_id: string; user_id: string; joined_at: string };
+export type ChatMember = {
+  chat_id: string;
+  user_id: string;
+  joined_at: string;
+  last_read_at?: string | null;
+};
 
 export type Message = {
   id: string;

@@ -16,7 +16,7 @@ const navItems = [
 export default function Layout() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { signOut, loading, user } = useAuth();
+  const { signOut, loading, user, configured } = useAuth();
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
@@ -28,8 +28,8 @@ export default function Layout() {
   }, [theme]);
 
   useEffect(() => {
-    if (!loading && !user) navigate("/login", { replace: true });
-  }, [loading, navigate, user]);
+    if (configured && !loading && !user) navigate("/login", { replace: true });
+  }, [configured, loading, navigate, user]);
 
   const title = useMemo(() => {
     if (location.pathname.includes("/profile")) return "Profile";
@@ -152,6 +152,11 @@ export default function Layout() {
           </header>
 
           <main className="mt-4 transition-all duration-500">
+            {!configured ? (
+              <div role="status" className="mb-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200 flex items-center justify-between">
+                <span>⚠️ Supabase is not configured. Running in local workspace mode. Set <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> in <code>frontend/.env.local</code> for cloud persistence.</span>
+              </div>
+            ) : null}
             {notice ? <div role="status" className="mb-3 rounded-2xl border border-emerald-400/30 bg-emerald-400/10 px-4 py-3 text-sm text-emerald-200">{notice}</div> : null}
             <Outlet />
           </main>

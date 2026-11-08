@@ -4,6 +4,7 @@ import { followRouter } from "../src/follow/follow.router.js";
 import { postRouter } from "../src/post/post.router.js";
 import { commentRouter } from "../src/comment/comment.router.js";
 import { chatRouter } from "../src/chat/chat.router.js";
+import { aiRouter } from "../src/ai/ai.router.js";
 
 export default function (app) {
     app.use('/auth', authRouter);
@@ -12,4 +13,5 @@ export default function (app) {
     app.use('/posts', postRouter);
     app.use("/posts/:postId/comments", commentRouter);
     app.use("/chats", chatRouter);
+    app.use("/ai", aiRouter);
 }

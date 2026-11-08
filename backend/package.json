@@ -8,7 +8,7 @@
         "lib": "lib"
     },
     "scripts": {
-        "test": "echo \"Error: no test specified\" && exit 1",
+        "test": "node --check index.js && find src config middlewares -name \"*.js\" -exec node --check {} +",
         "dev": "node --watch index.js",
         "start": "node index.js"
     },
@@ -23,6 +23,7 @@
         "crypto": "^1.0.1",
         "dotenv": "^17.2.3",
         "express": "^5.1.0",
+        "express-rate-limit": "^8.7.3",
         "jsonwebtoken": "^9.0.2",
         "multer": "^2.0.2",
         "nodemailer": "^7.0.10",
@@ -35,5 +36,11 @@
     },
     "devDependencies": {
         "vite": "^7.2.2"
+    },
+    "allowScripts": {
+        "sqlite3@5.1.7": true,
+        "bcrypt@6.0.0": true,
+        "esbuild@0.25.12": true,
+        "fsevents@2.3.3": true
     }
 }

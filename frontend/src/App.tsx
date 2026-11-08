@@ -10,6 +10,8 @@ import PostCard from "./components/PostCard";
 import ProfileCard from "./components/ProfileCard";
 import TutorialCard from "./components/TutorialCard";
 import CallPanel from "./components/CallPanel";
+import UserSearch from "./components/UserSearch";
+import type { VoiceMessage } from "./hooks/useVoiceRecorder";
 import type { IGif } from "@giphy/js-types";
 
 type ChatStyle = "Telegram" | "WhatsApp" | "Discord" | "Custom";
@@ -25,7 +27,15 @@ type Contact = {
   blocked?: boolean;
   version?: string;
   typing?: boolean;
-  messages: Array<{ id: string; text: string; isMine: boolean; gifUrl?: string; mediaUrl?: string; mediaType?: "image" | "video" }>;
+  messages: Array<{
+    id: string;
+    text: string;
+    isMine: boolean;
+    gifUrl?: string;
+    mediaUrl?: string;
+    mediaType?: "image" | "video" | "audio";
+    durationMs?: number;
+  }>;
 };
 
 type PostComment = { id: string; user: string; text: string };
@@ -491,6 +501,25 @@ export default function App() {
     reader.readAsDataURL(file);
   };
 
+  const handleVoiceSend = (voice: VoiceMessage) => {
+    if (!activeContact || activeContact.blocked) return;
+    const message = {
+      id: `${Date.now()}`,
+      text: "Voice message",
+      mediaUrl: voice.url,
+      mediaType: "audio" as const,
+      durationMs: voice.durationMs,
+      isMine: true,
+    };
+    setState((prev) => ({
+      ...prev,
+      contacts: prev.contacts.map((contact) =>
+        contact.id === prev.selectedContactId ? { ...contact, messages: [...contact.messages, message] } : contact
+      ),
+      savedNotice: "Voice message sent",
+    }));
+  };
+
   const handleCreatePost = () => {
     if (!newPost.trim() && !mediaPreview) return;
 
@@ -600,6 +629,20 @@ export default function App() {
             </div>
             <span className="rounded-full bg-slate-800/80 px-3 py-2 text-sm text-slate-300">{state.createMode}</span>
           </div>
+
+          {state.createMode === "contact" && (
+            <div className="mt-5 rounded-2xl border border-indigo-500/20 bg-indigo-500/5 p-4">
+              <p className="text-xs uppercase tracking-wider text-pink-400 mb-2 font-medium">Search Registered Mixer Creators</p>
+              <UserSearch
+                currentUserId={user?.id}
+                onSelect={(profile) => {
+                  setDraftName(profile.display_name || profile.username || "Mixer Creator");
+                  setDraftRole(profile.bio || "Mixer Creator");
+                }}
+                placeholder="Search by username or name to auto-fill..."
+              />
+            </div>
+          )}
 
           <form onSubmit={handleCreate} className="mt-6 grid gap-4 lg:grid-cols-2">
             <label className="block text-sm text-slate-300">
@@ -819,6 +862,7 @@ export default function App() {
                           onChatAction={handleChatAction}
                           onStyleChange={(style) => setState((prev) => ({ ...prev, chatStyle: style, contacts: prev.contacts.map((contact) => contact.id === c.id ? { ...contact, style } : contact), savedNotice: `${style} style applied` }))}
                           onAttachment={handleAttachment}
+                          onVoiceSend={handleVoiceSend}
                         />
                       </div>
                     </div>
@@ -875,6 +919,7 @@ export default function App() {
                 onChatAction={handleChatAction}
                 onStyleChange={handleStyleChange}
                 onAttachment={handleAttachment}
+                onVoiceSend={handleVoiceSend}
               />
             </div>
           </div>

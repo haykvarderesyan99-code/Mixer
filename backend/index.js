@@ -11,6 +11,7 @@ import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
 import fs from "fs";
 import { fileURLToPath } from "url";
+import { apiLimiter } from "./middlewares/rateLimiter.js";
 
 dotenv.config();
 
@@ -60,8 +61,9 @@ const corsOptions = {
 const app = express();
 
 app.use(cors(corsOptions));
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: "10mb" }));
+app.use(express.urlencoded({ extended: true, limit: "10mb" }));
+app.use(apiLimiter);
 fs.mkdirSync(path.join(__dirname, "public", "uploads"), { recursive: true });
 
 app.use("/uploads", express.static(path.join(__dirname, "public", "uploads")));
@@ -185,7 +187,7 @@ io.on("connection", (socket) => {
     });
 });
 
-server.listen(port, () => {
-    console.log(`Server started on http://localhost:${port}`);
-    console.log(`API documentation: http://localhost:${port}/api`);
+server.listen(port, "127.0.0.1", () => {
+    console.log(`Server started on http://127.0.0.1:${port}`);
+    console.log(`API documentation: http://127.0.0.1:${port}/api`);
 });
