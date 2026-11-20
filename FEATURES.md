@@ -1,5 +1,7 @@
 # Mixer — Feature Status Tracker
 
+> **Evidence notice:** Checkmarks here historically mixed source presence with verified product behavior. They do not prove an end-to-end feature. Use [docs/MIXER_FEATURE_MATRIX.md](./docs/MIXER_FEATURE_MATRIX.md) and [docs/IMPLEMENTATION_ROADMAP.md](./docs/IMPLEMENTATION_ROADMAP.md) for current evidence and completion criteria.
+
 > Updated automatically during each implementation milestone. Last updated: 2026-11-08.
 
 ## Status Legend

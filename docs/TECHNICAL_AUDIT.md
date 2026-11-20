@@ -1,5 +1,7 @@
 # Mixer — Technical Audit
 
+> **Status notice:** This older audit contains claims that were not supported by end-to-end evidence (including that several legacy backend features are production-grade). Do not use it as the current implementation status. The source-validated [MIXER_FEATURE_MATRIX.md](./MIXER_FEATURE_MATRIX.md), [MIXER_SECURITY_CHECKLIST.md](./MIXER_SECURITY_CHECKLIST.md), and [MIXER_GAP_AUDIT.md](./MIXER_GAP_AUDIT.md) supersede those claims; `WORKING` requires persisted data, authorization, error handling, responsive UX, and integration tests.
+
 > Comprehensive audit of the Mixer codebase. Performed: 2026-11-04.
 
 ## Executive Summary
