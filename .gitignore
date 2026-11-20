@@ -1,5 +1,43 @@
-node_modules/
-dist/
-dist-ssr/
+# Environment files and local credentials
+.env*
+**/.env*
 *.local
+
+# Dependencies and build output
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+dist-ssr/
+**/dist-ssr/
+
+# Operating-system metadata
 .DS_Store
+**/.DS_Store
+
+# Private keys, certificates, and credential files
+*.pem
+**/*.pem
+*.key
+**/*.key
+*.p12
+*.pfx
+*.p8
+*.jks
+*.keystore
+*.secret
+*.secrets
+*.credentials
+*.token
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+**/secrets.*
+**/credentials.*
+**/*_secrets.*
+**/*_credentials.*
+**/*_private_key.*
+
+__pycache__/
+*.pyc
