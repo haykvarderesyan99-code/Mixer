@@ -1,6 +1,6 @@
 import express from "express";
 import init from "./post.provider.js";
-import { upload } from "../../lib/upload.js";
+import { upload, verifyUploadedImage } from "../../lib/upload.js";
 
 export const postRouter = express.Router();
 
@@ -13,6 +13,7 @@ postRouter.use(isAuthenticated);
 postRouter.post(
     "/",
     upload.single("image"),
+    verifyUploadedImage,
     postController.createNewPost
 );
 postRouter.post("/:postId/likes", likeValidator, postController.like);

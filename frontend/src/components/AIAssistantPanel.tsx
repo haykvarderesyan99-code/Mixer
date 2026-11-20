@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import { useAuth } from "../lib/auth-context";
 
 export type AIHistory = { prompt: string; result: string; mode: string };
 
@@ -23,23 +24,26 @@ async function requestAIServer(params: {
   prompt?: string;
   mode: AIMode;
   tone?: string;
-  model?: string;
-}): Promise<string> {
+}, accessToken: string): Promise<string> {
   const response = await fetch(`${API_BASE_URL}/ai/chat`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify(params),
   });
 
   if (!response.ok) {
-    const err = await response.text();
-    throw new Error(`AI request failed (${response.status}): ${err}`);
+    const error = (await response.json()) as { message?: string };
+    throw new Error(error.message || `AI request failed (${response.status}).`);
   }
 
   const data = (await response.json()) as { content?: string; message?: string };
-  return data.content || data.message || "(No response received)";
+  if (typeof data.content !== "string" || !data.content.trim()) {
+    throw new Error("The AI service returned an empty response.");
+  }
+  return data.content;
 }
 
 const MODES: Array<{ id: AIMode; label: string; icon: string }> = [
@@ -50,6 +54,7 @@ const MODES: Array<{ id: AIMode; label: string; icon: string }> = [
 ];
 
 export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPanelProps) {
+  const { session } = useAuth();
   const [mode, setMode] = useState<AIMode>("chat");
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
@@ -79,7 +84,11 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
     setLoading(true);
 
     try {
-      const historyPayload = [...messages, userMsg].map((m) => ({
+      if (!session?.access_token) {
+        throw new Error("Sign in to use the AI assistant.");
+      }
+
+      const historyPayload = [...messages, userMsg].slice(-20).map((m) => ({
         role: m.role,
         content: m.content,
       }));
@@ -89,8 +98,7 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
         prompt: userMsg.content,
         mode,
         tone,
-        model: "deepseek-chat",
-      });
+      }, session.access_token);
 
       setMessages((prev) => [
         ...prev,
@@ -170,7 +178,7 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
           <div className="m-auto text-center p-4">
             <p className="text-sm font-medium text-slate-400">
               {mode === "chat"
-                ? "Ask Mixer AI anything about your network, ideas, or work."
+                ? "Ask Mixer AI for help with ideas or work."
                 : mode === "caption"
                 ? "Enter your post idea and generate engaging captions."
                 : mode === "rewrite"

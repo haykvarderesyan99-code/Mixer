@@ -8,37 +8,23 @@ const modePrompts = {
 };
 
 export class AIService {
-    constructor() {
-        this.apiKey = process.env.DEEPSEEK_API_KEY || "";
-    }
+    async generate({ prompt, messages, mode, tone }) {
+        const apiKey = process.env.DEEPSEEK_API_KEY;
+        if (!apiKey) {
+            const error = new Error("AI provider is not configured.");
+            error.status = 503;
+            throw error;
+        }
 
-    async generate({ prompt, messages = [], mode = "chat", tone = "professional", model = "deepseek-chat" }) {
-        const apiKey = process.env.DEEPSEEK_API_KEY || this.apiKey;
-
-        const systemPrompt = modePrompts[mode] || modePrompts.chat;
+        const systemPrompt = modePrompts[mode];
         const formattedMessages = [
             { role: "system", content: mode === "rewrite" ? `${systemPrompt} Tone: ${tone}` : systemPrompt }
         ];
 
-        if (Array.isArray(messages) && messages.length > 0) {
-            for (const m of messages) {
-                if (m.role && m.content) {
-                    formattedMessages.push({ role: m.role, content: String(m.content) });
-                }
-            }
+        if (messages) {
+            formattedMessages.push(...messages);
         } else if (prompt) {
-            formattedMessages.push({ role: "user", content: String(prompt) });
-        }
-
-        if (!apiKey) {
-            // Safe fallback response when DEEPSEEK_API_KEY is not yet added in backend .env
-            const userContent = prompt || (messages[messages.length - 1]?.content ?? "Mixer AI");
-            return {
-                source: "fallback",
-                content: `[Mixer AI: DeepSeek key pending]\n\nReceived: "${userContent}".\nTo enable full DeepSeek inference, set DEEPSEEK_API_KEY in backend/.env.`,
-                mode,
-                timestamp: new Date().toISOString()
-            };
+            formattedMessages.push({ role: "user", content: prompt });
         }
 
         try {
@@ -51,19 +37,24 @@ export class AIService {
                 body: JSON.stringify({
                     model: "deepseek-chat",
                     messages: formattedMessages,
-                    max_tokens: 1024,
+                    max_tokens: 512,
                     temperature: 0.7,
                     stream: false,
                 }),
+                signal: AbortSignal.timeout(20000),
             });
 
             if (!response.ok) {
-                const errorText = await response.text();
-                throw new Error(`DeepSeek API error (${response.status}): ${errorText}`);
+                const error = new Error("AI provider returned an unsuccessful response.");
+                error.status = 503;
+                throw error;
             }
 
             const data = await response.json();
-            const reply = data.choices?.[0]?.message?.content || "(no response)";
+            const reply = data.choices?.[0]?.message?.content;
+            if (typeof reply !== "string" || !reply.trim()) {
+                throw new Error("AI provider returned an invalid response.");
+            }
 
             return {
                 source: "deepseek",
@@ -72,8 +63,14 @@ export class AIService {
                 timestamp: new Date().toISOString()
             };
         } catch (error) {
-            console.error("AIService DeepSeek error:", error.message);
-            throw error;
+            console.error("AI provider request failed.", {
+                name: error instanceof Error ? error.name : "UnknownError",
+                status: error?.status,
+            });
+            const unavailable = new Error("AI provider request failed.");
+            unavailable.status = 503;
+            throw unavailable;
         }
     }
 }
+

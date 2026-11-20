@@ -8,16 +8,19 @@ import models from "./config/database/index.js";
 import http from "http";
 import { Server } from "socket.io";
 import jwt from "jsonwebtoken";
+import { randomBytes } from "node:crypto";
 import dotenv from "dotenv";
 import fs from "fs";
 import { fileURLToPath } from "url";
 import { apiLimiter } from "./middlewares/rateLimiter.js";
+import helmet from "helmet";
+import { isChatMember, parseChatId } from "./lib/chatAccess.js";
 
 dotenv.config();
 
 if (!process.env.JWT_SECRET && process.env.NODE_ENV !== "production") {
-    process.env.JWT_SECRET = "local-development-secret-change-before-deployment";
-    console.warn("JWT_SECRET is not set; using a local development-only secret.");
+    process.env.JWT_SECRET = randomBytes(32).toString("hex");
+    console.warn("JWT_SECRET is not set; generated an ephemeral development-only secret.");
 }
 
 if (!process.env.JWT_SECRET) {
@@ -61,12 +64,20 @@ const corsOptions = {
 const app = express();
 
 app.use(cors(corsOptions));
-app.use(express.json({ limit: "10mb" }));
-app.use(express.urlencoded({ extended: true, limit: "10mb" }));
+app.use(helmet({
+    contentSecurityPolicy: false,
+    crossOriginEmbedderPolicy: false,
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+}));
+app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ extended: true, limit: "1mb", parameterLimit: 100 }));
 app.use(apiLimiter);
 fs.mkdirSync(path.join(__dirname, "public", "uploads"), { recursive: true });
 
-app.use("/uploads", express.static(path.join(__dirname, "public", "uploads")));
+app.use("/uploads", (req, res, next) => {
+    res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+    next();
+}, express.static(path.join(__dirname, "public", "uploads")));
 app.get("/health", (_req, res) => res.status(200).send({ status: "ok" }));
 loadRoutes(app);
 
@@ -75,7 +86,20 @@ app.use((error, _req, res, _next) => {
         return res.status(409).send({ message: "That value is already in use." });
     }
 
-    console.error(error);
+    if (error?.code === "LIMIT_FILE_SIZE" || error?.type === "entity.too.large") {
+        return res.status(413).send({ message: "Request or upload is too large." });
+    }
+    if (error?.status === 415) {
+        return res.status(415).send({ message: "Unsupported file type." });
+    }
+    if (error?.type === "entity.parse.failed") {
+        return res.status(400).send({ message: "Request body is invalid." });
+    }
+
+    console.error("Unhandled backend error.", {
+        name: error instanceof Error ? error.name : "UnknownError",
+        code: error?.code,
+    });
     return res.status(500).send({ message: "An unexpected server error occurred." });
 });
 
@@ -92,6 +116,7 @@ const server = http.createServer(app);
 
 const io = new Server(server, {
     cors: corsOptions,
+    maxHttpBufferSize: 64 * 1024,
 });
 
 io.use((socket, next) => {
@@ -101,7 +126,7 @@ io.use((socket, next) => {
                 ? String(socket.handshake.auth.token)
                 : "";
 
-        if (!token) return next(new Error("Unauthorized"));
+        if (!token || token.length > 8192) return next(new Error("Unauthorized"));
 
         const secret = process.env.JWT_SECRET;
         if (!secret) return next(new Error("Server misconfigured"));
@@ -109,7 +134,7 @@ io.use((socket, next) => {
         const payload = jwt.verify(token, secret);
         const userId = payload && payload.id ? Number(payload.id) : 0;
 
-        if (!userId) return next(new Error("Unauthorized"));
+        if (!Number.isSafeInteger(userId) || userId <= 0) return next(new Error("Unauthorized"));
 
         socket.data.userId = userId;
         next();
@@ -119,10 +144,27 @@ io.use((socket, next) => {
 });
 
 io.on("connection", (socket) => {
-    socket.on("call:join", (data) => {
-        const room = String(data && data.room || "").trim();
-        if (!room || room.length > 100) return;
-        const safeRoom = "call:" + room.replace(/[^a-zA-Z0-9:_-]/g, "_");
+    const userId = Number(socket.data.userId);
+    let messageWindowStartedAt = Date.now();
+    let messagesInWindow = 0;
+
+    const memberOfChat = async (chatId) => {
+        try {
+            return await isChatMember(models.Member, chatId, userId);
+        } catch (error) {
+            console.error("Socket chat membership check failed.", {
+                name: error instanceof Error ? error.name : "UnknownError",
+            });
+            socket.emit("dm:error", { message: "Chat access could not be verified." });
+            return false;
+        }
+    };
+
+    socket.on("call:join", async (data) => {
+        const chatId = parseChatId(data?.room);
+        if (!chatId || !(await memberOfChat(chatId))) return;
+        const room = String(chatId);
+        const safeRoom = `call:${chatId}`;
         const existingPeers = io.sockets.adapter.rooms.get(safeRoom);
         socket.join(safeRoom);
         if (existingPeers && existingPeers.size > 0) {
@@ -130,51 +172,63 @@ io.on("connection", (socket) => {
         }
     });
 
-    socket.on("call:leave", (data) => {
-        const room = String(data && data.room || "").trim();
-        if (!room) return;
-        socket.leave("call:" + room.replace(/[^a-zA-Z0-9:_-]/g, "_"));
+    socket.on("call:leave", async (data) => {
+        const chatId = parseChatId(data?.room);
+        if (!chatId || !(await memberOfChat(chatId))) return;
+        socket.leave(`call:${chatId}`);
     });
 
     for (const event of ["call:invite", "call:offer", "call:answer", "call:ice-candidate", "call:hangup"]) {
-        socket.on(event, (data) => {
-            const room = String(data && data.room || "").trim();
-            if (!room || room.length > 100) return;
-            socket.to("call:" + room.replace(/[^a-zA-Z0-9:_-]/g, "_")).emit(event, {
+        socket.on(event, async (data) => {
+            if (!data || typeof data !== "object" || Array.isArray(data)) return;
+            const chatId = parseChatId(data.room);
+            if (!chatId || !(await memberOfChat(chatId))) return;
+            socket.to(`call:${chatId}`).emit(event, {
                 ...data,
-                from: Number(socket.data.userId),
+                room: String(chatId),
+                from: userId,
             });
         });
     }
 
-    socket.on("dm:join", (data) => {
-        const chatId = data && data.chatId ? Number(data.chatId) : 0;
-        if (!chatId) return;
-        socket.join("chat:" + chatId);
+    socket.on("dm:join", async (data) => {
+        const chatId = parseChatId(data?.chatId);
+        if (!chatId || !(await memberOfChat(chatId))) return;
+        socket.join(`chat:${chatId}`);
     });
 
     socket.on("dm:leave", (data) => {
-        const chatId = data && data.chatId ? Number(data.chatId) : 0;
+        const chatId = parseChatId(data?.chatId);
         if (!chatId) return;
-        socket.leave("chat:" + chatId);
+        socket.leave(`chat:${chatId}`);
     });
 
     socket.on("dm:message:send", async (data) => {
         try {
-            const chatId = data && data.chatId ? Number(data.chatId) : 0;
-            const text = String((data && data.text) || "").trim();
-            const userId = Number(socket.data.userId);
+            const chatId = parseChatId(data?.chatId);
+            const text = typeof data?.text === "string" ? data.text.trim() : "";
 
-            if (!chatId || !text || !userId) return;
+            if (!chatId || !text || text.length > 4096) {
+                socket.emit("dm:error", { message: "Message is invalid or too long." });
+                return;
+            }
 
-            const member = await models.Member.findOne({
-                where: { chatId, userId },
-            });
-            if (!member) return;
+            const now = Date.now();
+            if (now - messageWindowStartedAt >= 10_000) {
+                messageWindowStartedAt = now;
+                messagesInWindow = 0;
+            }
+            messagesInWindow += 1;
+            if (messagesInWindow > 20) {
+                socket.emit("dm:error", { message: "Too many messages. Please slow down." });
+                return;
+            }
+
+            if (!(await memberOfChat(chatId))) return;
 
             const saved = await models.Message.create({ chatId, userId, text });
 
-            io.to("chat:" + chatId).emit("dm:message:new", {
+            io.to(`chat:${chatId}`).emit("dm:message:new", {
                 id: saved.id,
                 chatId: saved.chatId,
                 userId: saved.userId,

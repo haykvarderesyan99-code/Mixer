@@ -1,6 +1,6 @@
 import express from "express";
 import init from "./account.provider.js";
-import { upload } from "../../lib/upload.js";
+import { upload, verifyUploadedImage } from "../../lib/upload.js";
 
 const { accountController } = init.controllers;
 const { isAuthenticated, filterPrivateAccountData } = init.middlewares;
@@ -25,6 +25,7 @@ accountRouter.patch(
 accountRouter.patch(
     "/avatar",
     upload.single("profile-pic"),
+    verifyUploadedImage,
     accountController.handleAvatarUpload
 );
 
