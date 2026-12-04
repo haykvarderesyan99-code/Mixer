@@ -34,6 +34,40 @@ export type Message = {
   attachment_type: string | null;
 };
 
+export type AIConversation = {
+  id: string;
+  user_id: string;
+  title: string | null;
+  mode: "chat" | "caption" | "rewrite" | "summarize";
+  model: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AIMessage = {
+  id: string;
+  conversation_id: string;
+  user_id: string;
+  role: "system" | "user" | "assistant";
+  content: string;
+  token_count: number | null;
+  created_at: string;
+};
+
+export type AIUsage = {
+  id: string;
+  user_id: string;
+  conversation_id: string | null;
+  provider: string;
+  model: string;
+  operation: string;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+  created_at: string;
+};
+
 export type Database = {
   public: {
     Tables: {
@@ -41,6 +75,9 @@ export type Database = {
       chats: { Row: Chat; Insert: Pick<Chat, "created_by"> & Partial<Pick<Chat, "id" | "created_at" | "direct_participant_low" | "direct_participant_high">>; Update: Partial<Omit<Chat, "id" | "created_at">>; Relationships: [] };
       chat_members: { Row: ChatMember; Insert: Omit<ChatMember, "joined_at"> & { joined_at?: string }; Update: Partial<Omit<ChatMember, "chat_id" | "user_id">>; Relationships: [] };
       messages: { Row: Message; Insert: { chat_id: string; sender_id: string; content: string; reply_to_id?: string | null; attachment_url?: string | null; attachment_type?: string | null; id?: string; created_at?: string; updated_at?: string; deleted_at?: string | null }; Update: Partial<Omit<Message, "id" | "chat_id" | "sender_id" | "created_at">>; Relationships: [] };
+      ai_conversations: { Row: AIConversation; Insert: Omit<AIConversation, "id" | "created_at" | "updated_at"> & { id?: string; created_at?: string; updated_at?: string }; Update: Partial<Omit<AIConversation, "id" | "user_id" | "created_at">>; Relationships: [] };
+      ai_messages: { Row: AIMessage; Insert: Omit<AIMessage, "id" | "created_at"> & { id?: string; created_at?: string }; Update: Partial<Omit<AIMessage, "id" | "conversation_id" | "user_id" | "created_at">>; Relationships: [] };
+      ai_usage: { Row: AIUsage; Insert: Omit<AIUsage, "id" | "created_at" | "input_tokens" | "output_tokens" | "total_tokens" | "estimated_cost_usd"> & { id?: string; created_at?: string; input_tokens?: number; output_tokens?: number; total_tokens?: number; estimated_cost_usd?: number }; Update: never; Relationships: [] };
     };
     Views: Record<string, never>;
     Functions: {

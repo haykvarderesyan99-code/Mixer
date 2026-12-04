@@ -147,6 +147,8 @@
 | AI Chat & Caption generation | ✅ | `AIAssistantPanel.tsx` connected to server `/ai/chat` |
 | AI Content Tone Rewriter | ✅ | `AIAssistantPanel.tsx` with tone selector (professional, casual, funny, formal) |
 | Content Summarizer | ✅ | `AIAssistantPanel.tsx` summarize mode |
+| AI persistence migration | 🔄 | `supabase/migrations/0004_ai_conversations.sql` adds owner-only RLS; pgTAP suite exists but is unapplied and unrun |
+| AI cross-user isolation test | 🔄 | `supabase/tests/0004_ai_conversations.test.sql` defines two-user read/write/update/delete and ownership-attack assertions |
 
 ---
 

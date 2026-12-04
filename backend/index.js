@@ -227,14 +227,20 @@ io.on("connection", (socket) => {
             if (!(await memberOfChat(chatId))) return;
 
             const saved = await models.Message.create({ chatId, userId, text });
-
-            io.to(`chat:${chatId}`).emit("dm:message:new", {
+            const messagePayload = {
                 id: saved.id,
                 chatId: saved.chatId,
                 userId: saved.userId,
                 text: saved.text,
                 createdAt: saved.createdAt,
-            });
+            };
+            const room = `chat:${chatId}`;
+            const recipients = await io.in(room).fetchSockets();
+            await Promise.all(recipients.map(async (recipient) => {
+                const recipientUserId = Number(recipient.data.userId);
+                if (!(await isChatMember(models.Member, chatId, recipientUserId))) return;
+                recipient.emit("dm:message:new", messagePayload);
+            }));
         } catch {
             socket.emit("dm:error", { message: "Failed to send message." });
         }
