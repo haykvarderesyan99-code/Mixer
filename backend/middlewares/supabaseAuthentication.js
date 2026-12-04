@@ -1,5 +1,6 @@
 import { createPublicKey } from "node:crypto";
 import jwt from "jsonwebtoken";
+import { emitSecurityEvent } from "../lib/securityEvents.js";
 
 export class AuthenticationConfigurationError extends Error {}
 export class InvalidAccessTokenError extends Error {}
@@ -158,6 +159,15 @@ export async function requireSupabaseUser(req, res, next) {
     const authorization = req.get("authorization") || "";
     const match = /^Bearer ([^\s]+)$/i.exec(authorization);
     if (!match || match[1].length > 8192) {
+        emitSecurityEvent({
+            severity: "medium",
+            category: "authentication",
+            requestId: req.get("x-request-id"),
+            route: req.path,
+            outcome: "missing_or_malformed_bearer_token",
+            sourceIp: req.ip,
+            rule: "supabase_bearer_required",
+        });
         return res.status(401).json({ message: "Unauthorized." });
     }
 
@@ -168,6 +178,15 @@ export async function requireSupabaseUser(req, res, next) {
         return next();
     } catch (error) {
         if (error instanceof InvalidAccessTokenError) {
+            emitSecurityEvent({
+                severity: "medium",
+                category: "authentication",
+                requestId: req.get("x-request-id"),
+                route: req.path,
+                outcome: "invalid_supabase_access_token",
+                sourceIp: req.ip,
+                rule: "supabase_bearer_verification",
+            });
             return res.status(401).json({ message: "Unauthorized." });
         }
 

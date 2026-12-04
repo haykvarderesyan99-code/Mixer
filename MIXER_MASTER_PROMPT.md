@@ -283,3 +283,56 @@ messages: id, chat_id, sender_id, content, reply_to_id, attachment_url, attachme
 7. **Observable** — meaningful console logs on backend, error boundaries on frontend
 8. **Documented** — every new module gets OpenAPI docs (backend) or JSDoc (frontend)
 
+---
+
+## 10. Permanent Security, Operations, and Reliability Workstream
+
+Mixer must be operated as a security-conscious production platform, not only as a social application.
+
+### Security operations
+- Maintain authentication, authorization, API abuse, rate-limit, upload, RLS, secret, and AI-use security events.
+- Use structured, redacted logs and incident timelines.
+- Classify and prioritize findings; track remediation and verification.
+- Never log passwords, bearer tokens, API keys, or sensitive conversation content.
+
+### AI-powered security analysis
+- AI may explain alerts, summarize incidents, correlate events, and recommend remediation.
+- AI must not execute destructive remediation or change production infrastructure.
+- High-impact actions require explicit human approval.
+
+### Authorized testing
+- Test only local, staging, or explicitly authorized Mixer assets.
+- Use OWASP ASVS, OWASP Top 10, API authorization tests, RLS pgTAP tests, secret scanning, SAST, dependency checks, container checks, and approved staging DAST.
+- Do not run destructive tests, persistence tests, credential theft, stealth, evasion, or unauthorized third-party scanning.
+
+### Firewall, WAF, and network
+- Evaluate Cloudflare WAF, DDoS protection, bot/rate controls, segmentation, restricted database exposure, proxy trust, and container network boundaries.
+- Document each rule and purpose.
+- Do not create broad public access as a workaround.
+
+### DevSecOps
+- CI must verify frontend tests/build/typecheck/lint, backend tests/syntax, migrations, RLS tests, dependency results, secret scans, and supply-chain boundaries.
+- Production jobs require protected environments, approval gates, pinned actions, least-privilege permissions, reproducible builds, artifact verification, and rollback documentation.
+
+### Observability
+- Define structured application logs, OpenTelemetry traces/metrics, and optional Prometheus/Grafana or Sentry integration.
+- Monitor latency, errors, uptime, database failures, AI latency/cost/tokens, uploads, SSE/WebSockets, calls, and infrastructure resources.
+- Minimize personal-data collection and document alert thresholds.
+
+### Infrastructure and SRE
+- Inspect Docker, health checks, shutdown behavior, restart policy, resources, backups, restoration, database connections, scaling, and rollback before changing infrastructure.
+- Do not introduce paid infrastructure without approval.
+- AWS, Cloudflare, Vercel, R2, and LiveKit changes remain source/configuration tasks until deployment access is approved.
+
+### AI/ML threat detection
+- Experimental spam, bot, anomaly, and abuse models require labeled evaluation, precision/recall/F1, false-positive review, explainability, latency, and cost measurement.
+- Never automatically ban or severely restrict users based only on an experimental model.
+
+### Operations automation
+- Automation may collect events, triage, run tests, generate reports, propose dependency updates, and recommend rollback.
+- Production mutations remain permission-gated and require human authorization.
+
+### Required records
+- Maintain `docs/SECURITY.md`, `docs/SECURITY_OPERATIONS.md`, `docs/PENETRATION_TESTING.md`, `docs/DEVSECOPS.md`, `docs/MONITORING.md`, `docs/OBSERVABILITY.md`, `docs/INFRASTRUCTURE.md`, `docs/INCIDENT_RESPONSE.md`, `docs/DISASTER_RECOVERY.md`, and `docs/AI_TASKBOARD.md`.
+- Reports must distinguish source implementation, local test evidence, staging evidence, live deployment evidence, and monitoring activation.
+

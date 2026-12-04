@@ -15,7 +15,7 @@
 
 ## Phase 0 evidence
 
-- Backend unit and syntax suite: 11/11 passing.
+- Backend unit and syntax suite: 12/12 passing after the redaction-safe security event primitive is included.
 - Frontend typecheck: passing.
 - Frontend lint: passing.
 - Frontend build: passing.

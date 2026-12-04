@@ -85,3 +85,12 @@ Frontend: `VITE_API_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, 
 
 Backend: `PORT`, `JWT_SECRET`, `CLIENT_ORIGIN`, `DB_NAME`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USER`, `EMAIL_PASS`
 
+## Permanent Security and Operations Workstream
+
+- Add security operations, DevSecOps, authorized testing, observability, monitoring, incident response, disaster recovery, and infrastructure/SRE work to project plans.
+- Inspect real configuration first; do not infer infrastructure or monitoring from source files.
+- Never log secrets or sensitive conversation content.
+- AI security analysis is advisory only; destructive remediation and production mutations require human approval.
+- Keep penetration testing limited to local, staging, or explicitly authorized assets.
+- Do not introduce paid cloud resources or claim live monitoring/deployment without verification.
+
