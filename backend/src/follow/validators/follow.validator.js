@@ -16,6 +16,10 @@ export default async function followValidator(service, req, res, next) {
             .send({ status: "NotFound", message: "User not found" });
     }
 
+    // Blocking is mutual restriction: neither user may follow the other.
+    if (typeof service.isBlockedEitherWay === "function" && (await service.isBlockedEitherWay(from, to))) {
+        return res.status(403).send({ status: "Blocked", message: "Interaction is blocked." });
+    }
     const found = await service.getRequest(from, to);
     if (account.isAccountPrivate) {
         if (found && found.approved === false) {

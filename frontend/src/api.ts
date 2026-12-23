@@ -10,6 +10,41 @@ export const api = axios.create({
 });
 
 /**
+ * Canonical contract D4: every REST call carries the current Supabase access
+ * token as a Bearer credential. The server resolves the legacy numeric id
+ * from the verified UUID; no legacy JWT is ever stored or sent.
+ */
+api.interceptors.request.use(async (config) => {
+  const { data } = await supabase.auth.getSession();
+  const accessToken = data.session?.access_token;
+  if (accessToken) {
+    config.headers.set("Authorization", `Bearer ${accessToken}`);
+  }
+  return config;
+});
+
+type RetriableConfig = { _retriedAfterRefresh?: boolean };
+
+// On 401, refresh the Supabase session once and replay the request.
+api.interceptors.response.use(
+  (response) => response,
+  async (error) => {
+    const config = error?.config as (RetriableConfig & typeof error.config) | undefined;
+    const status = error?.response?.status;
+    if (config && status === 401 && !config._retriedAfterRefresh) {
+      config._retriedAfterRefresh = true;
+      const { data, error: refreshError } = await supabase.auth.refreshSession();
+      const accessToken = data.session?.access_token;
+      if (!refreshError && accessToken && config.headers) {
+        config.headers.set("Authorization", `Bearer ${accessToken}`);
+        return api.request(config);
+      }
+    }
+    return Promise.reject(error);
+  },
+);
+
+/**
  * AUTH — Supabase is the single identity provider (Phase 1).
  * The legacy Express/SQLite auth (JWT in localStorage) has been removed.
  */
@@ -38,6 +73,43 @@ export async function handleLogin(credentials: { username: string; password: str
 }
 
 /**
+ * LEGACY ACCOUNT LINKING — contract D5/D5a.
+ *
+ * The Supabase access token (attached by the interceptor) proves the canonical
+ * identity; the legacy username + password prove ownership of the historical
+ * SQLite account. Linking grants the Supabase identity access to that legacy
+ * account's legacy data — the UI must disclose this before calling link().
+ */
+export type LinkResult = { linked: boolean; userId: number; created: boolean };
+export type UnlinkResult = { unlinked: boolean };
+
+export class AccountLinkConflictError extends Error {}
+export class AccountLinkInvalidCredentialsError extends Error {}
+
+export async function linkLegacyAccount(username: string, password: string): Promise<LinkResult> {
+  try {
+    return (await api.post("/auth/link", { username: username.trim(), password })).data as LinkResult;
+  } catch (error) {
+    if (axios.isAxiosError(error)) {
+      if (error.response?.status === 409) throw new AccountLinkConflictError(error.response.data?.message ?? "Account linking conflict.");
+      if (error.response?.status === 401) throw new AccountLinkInvalidCredentialsError(error.response.data?.message ?? "Legacy credentials are invalid.");
+    }
+    throw error;
+  }
+}
+
+export async function unlinkLegacyAccount(): Promise<UnlinkResult> {
+  try {
+    return (await api.post("/auth/unlink")).data as UnlinkResult;
+  } catch (error) {
+    if (axios.isAxiosError(error) && error.response?.status === 409) {
+      throw new AccountLinkConflictError(error.response.data?.message ?? "Account cannot be unlinked without a legacy password.");
+    }
+    throw error;
+  }
+}
+
+/**
  * CHAT — legacy Express endpoints. Deprecated: they require the removed Express JWT
  * and will be replaced by Supabase Realtime in Phase 2. Kept temporarily so the
  * Express backend stays callable during the migration window.
@@ -47,3 +119,164 @@ export const getChatMessages = async (chatId: number | string) => (await api.get
 export const sendChatMessage = async (chatId: number | string, text: string) => (await api.post(`/chats/${chatId}/messages`, { text })).data.message;
 export const getChatVersion = async (chatId: number | string) => (await api.get(`/chats/${chatId}/version`)).data.version;
 export const setChatVersion = async (chatId: number | string, version: string) => (await api.post(`/chats/${chatId}/version`, { version })).data.version;
+
+/**
+ * POSTS & COMMENTS — persistent social API (Phase 3A).
+ * All requests carry the Supabase bearer via the request interceptor; the
+ * server resolves the numeric legacy identity from the verified token.
+ */
+export type ApiAuthor = {
+  id: number;
+  username: string;
+  firstName?: string;
+  lastName?: string;
+  avatar?: string | null;
+};
+export type ApiComment = {
+  id: number;
+  postId: number;
+  userId: number;
+  text: string;
+  createdAt?: string;
+  user?: ApiAuthor;
+};
+export type ApiPost = {
+  id: number;
+  authorId: number;
+  title: string;
+  description?: string | null;
+  location?: string | null;
+  tags?: string[];
+  postImage?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  author?: ApiAuthor;
+  postComments?: ApiComment[];
+};
+export type FeedPage = { posts: ApiPost[]; limit: number; offset: number; total: number };
+
+export type FeedScope = "all" | "following";
+export async function getFeed(limit = 10, offset = 0, scope: FeedScope = "all"): Promise<FeedPage> {
+  const query = scope === "following" ? `&scope=following` : "";
+  return (await api.get(`/posts?limit=${limit}&offset=${offset}${query}`)).data as FeedPage;
+}
+export async function getPost(postId: number): Promise<ApiPost> {
+  return (await api.get(`/posts/${postId}`)).data.postInfo as ApiPost;
+}
+export async function createPost(input: { title: string; description?: string; location?: string; tags?: string[] }): Promise<ApiPost> {
+  return (await api.post(`/posts`, input)).data.postInfo as ApiPost;
+}
+export async function updatePost(postId: number, input: { title?: string; description?: string; location?: string; tags?: string[] }): Promise<ApiPost> {
+  return (await api.patch(`/posts/${postId}`, input)).data.postInfo as ApiPost;
+}
+export async function deletePost(postId: number): Promise<void> {
+  await api.delete(`/posts/${postId}`);
+}
+export async function getPostComments(postId: number): Promise<ApiComment[]> {
+  return (await api.get(`/posts/${postId}/comments`)).data.comments as ApiComment[];
+}
+export async function addPostComment(postId: number, text: string): Promise<ApiComment> {
+  return (await api.post(`/posts/${postId}/comments`, { text })).data.comment as ApiComment;
+}
+
+/**
+ * SOCIAL GRAPH — follow, followers/following lists, status (Phase 3B).
+ */
+export type FollowStatus = "none" | "pending" | "following";
+export type FollowListUser = { id: number; username: string; firstName?: string; lastName?: string };
+export type FollowItem = { id: number; createdAt?: string; sender?: FollowListUser; receiver?: FollowListUser };
+export type FollowerCounts = { followers: number; following: number };
+
+export async function getFollowerCounts(legacyUserId: number): Promise<FollowerCounts> {
+  const [followersRes, followingRes] = await Promise.all([
+    api.get(`/follow/followers/${legacyUserId}`),
+    api.get(`/follow/following/${legacyUserId}`),
+  ]);
+  return {
+    followers: (followersRes.data.followers ?? []).length,
+    following: (followingRes.data.following ?? []).length,
+  };
+}
+export async function getFollowStatus(legacyUserId: number): Promise<FollowStatus> {
+  return ((await api.get(`/follow/status/${legacyUserId}`)).data.status ?? "none") as FollowStatus;
+}
+export async function followUser(legacyUserId: number): Promise<string> {
+  return (await api.post(`/follow/${legacyUserId}`)).data.status as string;
+}
+export async function unfollowUser(legacyUserId: number): Promise<void> {
+  await api.delete(`/follow/${legacyUserId}`);
+}
+
+/**
+ * POST LIKES — persistent like/unlike (Phase 3B). POST toggles: the server
+ * returns `reactionStatus` reflecting whether the user now likes the post.
+ */
+export type ApiPostReaction = { id: number; postId: number; userId: number };
+
+export async function getPostLikes(postId: number): Promise<ApiPostReaction[]> {
+  return (await api.get(`/posts/${postId}/likes`)).data.reactions as ApiPostReaction[];
+}
+
+export async function togglePostLike(postId: number): Promise<{ reactionStatus: boolean }> {
+  return (await api.post(`/posts/${postId}/likes`)).data as { reactionStatus: boolean };
+}
+
+/**
+ * SAVED POSTS — persistent save/unsave + saved list (Phase 3B).
+ */
+export type SavedPost = ApiPost & { savedAt?: string };
+export type SavedPostsPage = { posts: SavedPost[]; limit: number; offset: number; total: number };
+
+export async function savePost(postId: number): Promise<void> {
+  await api.post(`/posts/${postId}/save`);
+}
+export async function unsavePost(postId: number): Promise<void> {
+  await api.delete(`/posts/${postId}/save`);
+}
+export async function getSavedPosts(limit = 20, offset = 0): Promise<SavedPostsPage> {
+  return (await api.get(`/posts/saved?limit=${limit}&offset=${offset}`)).data as SavedPostsPage;
+}
+
+/**
+ * BLOCKING — server-enforced mutual restrictions (Phase 3B).
+ */
+export type BlockedUserItem = { id: number; blockedId: number; user: { id: number; username: string } | null };
+
+export async function getBlockedUsers(): Promise<BlockedUserItem[]> {
+  return (await api.get(`/blocks`)).data.blocked as BlockedUserItem[];
+}
+export async function blockUser(userId: number): Promise<void> {
+  await api.post(`/blocks/${userId}`);
+}
+export async function unblockUser(userId: number): Promise<void> {
+  await api.delete(`/blocks/${userId}`);
+}
+
+/**
+ * NOTIFICATIONS — persistent, recipient-owned (Phase 4).
+ */
+export type ApiNotification = {
+  id: number;
+  type: string;
+  text?: string | null;
+  readAt?: string | null;
+  createdAt?: string;
+  actor?: { id: number; username: string } | null;
+};
+export type NotificationsPage = { notifications: ApiNotification[]; limit: number; offset: number; total: number };
+
+export async function getNotifications(limit = 20, offset = 0): Promise<NotificationsPage> {
+  return (await api.get(`/notifications?limit=${limit}&offset=${offset}`)).data as NotificationsPage;
+}
+export async function getUnreadNotificationCount(): Promise<number> {
+  return (await api.get(`/notifications/unread`)).data.unread as number;
+}
+export async function markNotificationRead(id: number): Promise<void> {
+  await api.patch(`/notifications/${id}/read`);
+}
+export async function markAllNotificationsRead(): Promise<void> {
+  await api.patch(`/notifications/read-all`);
+}
+export async function deleteNotification(id: number): Promise<void> {
+  await api.delete(`/notifications/${id}`);
+}

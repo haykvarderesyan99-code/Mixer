@@ -46,7 +46,15 @@ PORT=4002
 JWT_SECRET=<long-random-secret>
 CLIENT_ORIGIN=http://localhost:5173
 DB_NAME=database.sqlite
+SUPABASE_URL=<server-side-project-url>
+SUPABASE_JWT_SECRET=<only-if-Supabase-uses-HS256>
+DEEPSEEK_API_KEY=<optional-server-side-provider-key>
 ```
+
+`SUPABASE_JWT_SECRET` and `DEEPSEEK_API_KEY` are server-only. Never prefix them
+with `VITE_` or put them in the frontend environment. The AI endpoints require a
+valid Supabase access token and a configured `SUPABASE_URL`; an absent provider
+key returns an unavailable response instead of a simulated answer.
 
 ## Tech Stack
 
@@ -59,7 +67,7 @@ DB_NAME=database.sqlite
 | Backend | Node.js, Express 5, Sequelize, SQLite |
 | Cloud DB | Supabase (PostgreSQL) |
 | Animation | Framer Motion |
-| AI | GIPHY (GIFs), DeepSeek (planned) |
+| AI | DeepSeek-backed server endpoint (configuration and live integration unverified) |
 
 ## Documentation Index
 
@@ -83,9 +91,13 @@ npm run frontend:dev   # Frontend only
 npm run backend:dev    # Backend only
 npm run lint           # Lint frontend
 npm run build          # Build frontend
+npm test               # Backend tests + frontend build + lint
 
 # Type-check
 cd frontend && npx tsc --noEmit
+
+# Backend unit tests and syntax checks only
+npm --prefix backend test
 ```
 
 ## API Documentation
@@ -94,25 +106,49 @@ Visit `http://localhost:4002/api` while the backend is running to see the full S
 
 ## Supabase Setup
 
-Apply the foundation migration in your Supabase project:
+Migrations are ordered SQL files. The latest authorization migration has not
+been validated against PostgreSQL in this repository environment. Do not apply
+it to production before running the migration and its pgTAP tests in a
+disposable development project.
 
-1. Open the Supabase dashboard → SQL Editor
-2. Run `supabase/migrations/0001_foundation.sql`
+1. Open a disposable Supabase/PostgreSQL project.
+2. Review and apply `supabase/migrations/0001_foundation.sql`.
+3. Review and apply `supabase/migrations/0002_messages_realtime.sql`.
+4. Review and apply `supabase/migrations/0003_chat_authorization.sql`.
+5. Review and apply `supabase/migrations/0004_ai_conversations.sql`.
+6. Review and apply `supabase/migrations/0005_profile_privacy.sql`.
+7. Run the four pgTAP suites in `supabase/tests/` in a disposable PostgreSQL/Supabase
+   environment before any production migration:
+   - `0003_chat_authorization.test.sql`
+   - `0004_ai_conversations.test.sql`
+   - `0005_profile_privacy.test.sql`
+   - `0006_storage_access.test.sql`
 
-This creates the `profiles` table, RLS policies, the auto-profile trigger, and the `avatars` storage bucket.
+These local suites are verification evidence for the disposable environment only.
+Deployed migration state and live RLS remain UNVERIFIED until the target database
+is inspected directly.
+
+Migration 0001 creates the `profiles` table, RLS policies, the auto-profile
+trigger, and the `avatars` storage bucket. Migration 0002 adds chat/message
+tables. Migration 0003 narrows chat and media authorization and adds a
+direct-chat RPC; it is a candidate for dev validation, not a production-ready
+or live-verified change.
 
 ## Architecture
 
 ```
 Frontend (React)                    Backend (Express)
     │                                    │
-    ├── Supabase Auth ───────────────────┤
-    ├── Supabase DB (profiles, chat) ────┤
+    ├── Supabase Auth                     │
+    ├── Supabase DB (profiles, chat)      │
     ├── REST API (axios) ───────────────►│── Sequelize (SQLite)
-    └── Socket.IO client ───────────────►│── Socket.IO server
-                                         │   ├── DM messages
-                                         │   └── Call signaling (WebRTC)
+    ├── Supabase Realtime (target for chat; not wired to active dashboard)
+    └── Socket.IO (legacy numeric-ID JWT/SQLite transport; transitional only)
 ```
+
+Supabase is the target canonical identity and chat database. The legacy Express
+API and SQLite models remain in the repository; migration and retirement are
+not complete. See [the implementation roadmap](./docs/IMPLEMENTATION_ROADMAP.md).
 
 ## Contributing
 

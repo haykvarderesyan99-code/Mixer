@@ -1,41 +1,39 @@
 import express from "express";
 import init from "./account.provider.js";
 import { upload, verifyUploadedImage } from "../../lib/upload.js";
+import { accountLimiter } from "../../middlewares/rateLimiter.js";
 
 const { accountController } = init.controllers;
 const { isAuthenticated, filterPrivateAccountData } = init.middlewares;
-const {
-    accountChangePasswordValidator,
-    updateBioValidator,
-    deleteAccountValidator,
-} = init.validators;
+const { updateBioValidator } = init.validators;
 
 export const accountRouter = express.Router();
 
 accountRouter.use(isAuthenticated);
 
-accountRouter.patch("/privacy", accountController.setAccountPrivacy);
+accountRouter.patch("/privacy", accountLimiter, accountController.setAccountPrivacy);
 
 accountRouter.patch(
     "/settings/password",
-    accountChangePasswordValidator,
+    accountLimiter,
     accountController.changeUserPassword
 );
 
 accountRouter.patch(
     "/avatar",
+    accountLimiter,
     upload.single("profile-pic"),
     verifyUploadedImage,
     accountController.handleAvatarUpload
 );
 
-accountRouter.patch("/bio", updateBioValidator, accountController.updateBio);
+accountRouter.patch("/bio", accountLimiter, updateBioValidator, accountController.updateBio);
 
-accountRouter.patch("/theme", accountController.updateTheme);
+accountRouter.patch("/theme", accountLimiter, accountController.updateTheme);
 
 accountRouter.delete(
     "/",
-    deleteAccountValidator,
+    accountLimiter,
     accountController.deleteAccount
 );
 

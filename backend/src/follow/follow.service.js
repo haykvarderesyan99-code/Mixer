@@ -1,7 +1,8 @@
 export class FollowService {
-    constructor(userModel, followModel, SAFE_USER) {
+    constructor(userModel, followModel, SAFE_USER, blockModel = null) {
         this.userModel = userModel;
         this.followModel = followModel;
+        this.blockModel = blockModel;
 
         this.SAFE_USER = SAFE_USER;
     }
@@ -19,6 +20,17 @@ export class FollowService {
             },
             attributes: ["id"],
         });
+    }
+
+
+    /** True if either user has blocked the other (server-enforced restriction). */
+    async isBlockedEitherWay(a, b) {
+        if (!this.blockModel) return false;
+        const { Op } = await import("sequelize");
+        const found = await this.blockModel.findOne({
+            where: { [Op.or]: [{ blockerId: a, blockedId: b }, { blockerId: b, blockedId: a }] },
+        });
+        return Boolean(found);
     }
 
     async getUser(id) {
@@ -58,5 +70,42 @@ export class FollowService {
             return await request.destroy();
         }
         return null;
+    }
+
+    async unfollow(from, to) {
+        const found = await this.followModel.findOne({ where: { from, to } });
+        if (!found) return null;
+        await found.destroy();
+        return found;
+    }
+
+    async getFollowers(to) {
+        return await this.followModel.findAll({
+            where: { to, approved: true },
+            include: { model: this.userModel, as: "sender", attributes: this.SAFE_USER },
+            attributes: ["id", "from", "createdAt"],
+        });
+    }
+
+    async getFollowing(from) {
+        return await this.followModel.findAll({
+            where: { from, approved: true },
+            include: { model: this.userModel, as: "receiver", attributes: this.SAFE_USER },
+            attributes: ["id", "to", "createdAt"],
+        });
+    }
+
+    async getFollowerCount(to) {
+        return await this.followModel.count({ where: { to, approved: true } });
+    }
+
+    async getFollowingCount(from) {
+        return await this.followModel.count({ where: { from, approved: true } });
+    }
+
+    async getFollowStatus(from, to) {
+        const found = await this.followModel.findOne({ where: { from, to } });
+        if (!found) return "none";
+        return found.approved ? "following" : "pending";
     }
 }

@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
+import { getBlockedUsers, unblockUser, type BlockedUserItem } from "../src/api";
+import { useAuth } from "../src/lib/auth-context";
 import type { SettingsData } from "../src/types";
+import AccountLinkPanel from "../src/components/AccountLinkPanel";
 
 const SETTINGS_STORAGE_KEY = "mixer-settings-v1";
 const defaultSettings: SettingsData = {
@@ -22,18 +25,11 @@ export default function SettingsPage() {
       return defaultSettings;
     }
   });
-  const [blockedUsers, setBlockedUsers] = useState(() => {
-    const defaults = [
-      { id: "maya", name: "Maya Chen", blocked: false },
-      { id: "niko", name: "Niko Hale", blocked: false },
-    ];
-    try {
-      const saved = window.localStorage.getItem("mixer-blocked-users-v1");
-      return saved ? JSON.parse(saved) as typeof defaults : defaults;
-    } catch {
-      return defaults;
-    }
-  });
+  const { legacyUserId } = useAuth();
+  const [blockedUsers, setBlockedUsers] = useState<BlockedUserItem[]>([]);
+  const [blocksLoading, setBlocksLoading] = useState(false);
+  const [blocksError, setBlocksError] = useState<string | null>(null);
+  const [unblockingId, setUnblockingId] = useState<number | null>(null);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -42,8 +38,37 @@ export default function SettingsPage() {
   }, [settings]);
 
   useEffect(() => {
-    window.localStorage.setItem("mixer-blocked-users-v1", JSON.stringify(blockedUsers));
-  }, [blockedUsers]);
+    if (legacyUserId === null) return;
+    let active = true;
+    void (async () => {
+      await Promise.resolve();
+      if (!active) return;
+      setBlocksLoading(true);
+      setBlocksError(null);
+      try {
+        const rows = await getBlockedUsers();
+        if (active) setBlockedUsers(rows);
+      } catch {
+        if (active) setBlocksError("Could not load blocked users.");
+      } finally {
+        if (active) setBlocksLoading(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [legacyUserId]);
+
+  const handleUnblock = async (blockedId: number) => {
+    setBlocksError(null);
+    setUnblockingId(blockedId);
+    try {
+      await unblockUser(blockedId);
+      setBlockedUsers((prev) => prev.filter((b) => b.blockedId !== blockedId));
+    } catch {
+      setBlocksError("Could not unblock the user. Please try again.");
+    } finally {
+      setUnblockingId(null);
+    }
+  };
 
   const toggle = (key: keyof SettingsData) => {
     setSettings((prev: SettingsData) => ({ ...prev, [key]: !prev[key] }));
@@ -66,13 +91,7 @@ export default function SettingsPage() {
               Update password
             </button>
           </div>
-          <div className="rounded-[24px] border border-slate-800 bg-slate-900/80 p-5">
-            <p className="text-sm font-semibold text-white">Two-factor authentication</p>
-            <p className="mt-3 text-sm text-slate-400">Add an extra layer of protection for your account.</p>
-            <button type="button" className="mt-4 rounded-full border border-slate-700 px-4 py-3 text-sm text-slate-300">
-              Enable 2FA
-            </button>
-          </div>
+          <AccountLinkPanel />
         </div>
       </section>
 
@@ -159,18 +178,27 @@ export default function SettingsPage() {
         </div>
 
         <div className="mt-6 space-y-3">
-          {blockedUsers.map((user) => (
-            <div key={user.id} className="flex items-center justify-between rounded-3xl border border-slate-700 bg-slate-900/80 px-4 py-4">
+          {legacyUserId === null && <p className="text-sm text-slate-400">Sign in to manage blocked accounts.</p>}
+          {blocksLoading && <p className="text-sm text-slate-400">Loading blocked accounts…</p>}
+          {blocksError && (
+            <p role="alert" className="text-sm text-rose-400">{blocksError}</p>
+          )}
+          {!blocksLoading && !blocksError && legacyUserId !== null && blockedUsers.length === 0 && (
+            <p className="text-sm text-slate-400">You have not blocked anyone.</p>
+          )}
+          {blockedUsers.map((item) => (
+            <div key={item.id} className="flex items-center justify-between rounded-3xl border border-slate-700 bg-slate-900/80 px-4 py-4">
               <div>
-                <p className="font-semibold text-white">{user.name}</p>
-                <p className="text-sm text-slate-400">{user.blocked ? "Blocked" : "Active"}</p>
+                <p className="font-semibold text-white">{item.user?.username ?? "Mixer user"}</p>
+                <p className="text-sm text-slate-400">Blocked</p>
               </div>
               <button
                 type="button"
-                onClick={() => setBlockedUsers((prev) => prev.map((item) => (item.id === user.id ? { ...item, blocked: !item.blocked } : item)))}
-                className={`rounded-full px-4 py-2 text-sm font-semibold transition ${user.blocked ? "bg-emerald-500 text-slate-950" : "bg-rose-500 text-white"}`}
+                disabled={unblockingId === item.blockedId}
+                onClick={() => void handleUnblock(item.blockedId)}
+                className="rounded-full bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition disabled:opacity-50"
               >
-                {user.blocked ? "Unblock" : "Block"}
+                {unblockingId === item.blockedId ? "Working…" : "Unblock"}
               </button>
             </div>
           ))}

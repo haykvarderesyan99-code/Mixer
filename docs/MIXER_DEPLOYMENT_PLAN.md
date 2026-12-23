@@ -1,6 +1,6 @@
 # Mixer — Deployment Readiness & Prioritized Implementation Plan
 
-> **Implementation follow-up:** `.gitignore` now excludes `backend/.env`, and that tracked path is staged for removal while its local copy is preserved. Historical exposure and credential rotation remain release blockers. Express now has Helmet headers, bounded parsers, and bounded image uploads, but it still initializes/syncs legacy SQLite, stores files on local disk, and binds to loopback; do not deploy it unchanged. Backend auth/provider configuration and the new RLS migration have not been tested against live Supabase. Non-breaking npm audit fixes cleared the root audit; backend major-version vulnerabilities remain.
+> **Implementation follow-up:** `.gitignore` excludes `backend/.env`, which has been removed from the current branch while its local copy is preserved. Historical exposure and credential rotation remain release blockers. Express now has Helmet headers, bounded parsers, bounded image uploads, and TURN/LiveKit credential endpoints with membership and rate-limit checks. It still initializes/syncs legacy SQLite and stores files on local disk; do not deploy it unchanged. Backend auth/provider configuration and deployed RLS remain unverified against live Supabase. Frontend npm audit is clear; backend npm audit retains one high `tar` finding in the SQLite native-build chain.
 
 > **Audit date:** November 12, 2026  
 > **Scope:** Repository source, tracked environment-file names (secret values suppressed), frontend build/lint, and backend syntax check. No live Supabase, provider, browser, or cloud deployment test was performed.
@@ -11,7 +11,7 @@ Mixer is **not production-deployable as a complete social platform**. The fronte
 
 Keep Supabase as the canonical identity, PostgreSQL, storage, and (where appropriate) realtime system. Do not add a second production database or another general-purpose realtime stack. Keep a backend only for server-side secrets and privileged integrations, with Supabase access-token validation and narrow authorization. Do not deploy the current Express server unchanged: it initializes SQLite, calls `sequelize.sync()`, writes uploads to local disk, and binds to `127.0.0.1`.
 
-**Immediate release blocker:** `backend/.env` was tracked and contains a `JWT_SECRET` key. Its index removal is staged and the local file is preserved/ignored, but the earlier commit remains in history. Do not publish or copy its value. Rotate the key and follow the repository's approved secret-remediation/history process before deployment.
+**Immediate release blocker:** `backend/.env` was tracked and contains a `JWT_SECRET` key. It has been removed from the current branch; the local file is preserved/ignored, but the earlier commit remains in history. Do not publish or copy its value. Rotate the key and follow the repository's approved secret-remediation/history process before deployment.
 
 **Recommended first code milestone (after secret rotation):** deliver a secure, persistent Supabase 1:1 messaging vertical slice. It is the core differentiator with partial schema/hooks already present, and it forces the authentication, RLS, persistence, realtime, and storage decisions the rest of the app depends on. Keep this milestone limited to DM chats/messages; do not include communities, calls, feed, billing, or broad UI redesign.
 
@@ -22,9 +22,9 @@ Keep Supabase as the canonical identity, PostgreSQL, storage, and (where appropr
 | Frontend | React/Vite SPA, build succeeds; one 827.20 kB JS chunk (247.72 kB gzip). | Can be hosted as static assets behind HTTPS/CDN with SPA fallback, but private/public routes and SEO behavior need correction. |
 | Identity/data | Supabase client and migrations exist; checked-in frontend key is a placeholder and no `frontend/.env.local` was found. | No live authentication/database configuration was verified. Provision separate staging and production Supabase projects and supply build/runtime configuration through the host's secret/config store. |
 | Express | Legacy SQLite API plus AI proxy; `index.js` imports Sequelize models, syncs SQLite at startup, and listens on loopback. | Not ready for a normal container/managed ingress. Extract or isolate the required BFF capability, bind to the platform port/interface, and remove production dependency on SQLite before hosting it. |
-| Realtime | Supabase message Realtime migration and hooks coexist with a legacy Socket.IO implementation. Active chat UI does not use either Supabase hook; Socket.IO expects the obsolete numeric-ID JWT. | Select Supabase Realtime for message delivery. Remove/decommission Socket.IO DM signaling after migration; only consider a dedicated media SFU for calls if/when required. |
+| Realtime | Supabase message Realtime hooks coexist with a legacy Socket.IO implementation. The active persistent chat UI uses direct Supabase message inserts/reads plus a source-wired Realtime subscription. Socket.IO now accepts Supabase access tokens and resolves mapped legacy identities to canonical UUIDs. Live membership and deployed RLS remain unverified. | Select one authoritative message event path before cutover. Do not claim live Realtime delivery or Socket.IO authorization until staging and production evidence exist. |
 | Media | Supabase avatar/media buckets exist; legacy Express uploads use local disk with no type/size checks. Current chat/post media stays in browser-local URLs/data. | Use Supabase Storage with object-level authorization; do not rely on ephemeral deployment disks. |
-| Database | Only two Supabase migrations exist. Legacy Sequelize models still cover several social features. | Do not dual-write or treat SQLite as a production source. Add versioned, tested Supabase migrations before launching each data-backed feature. |
+| Database | Supabase migrations `0001`–`0005` exist; local disposable pgTAP evidence is recorded, but deployed migration/policy state remains unknown. Legacy Sequelize models still cover several social features. | Do not dual-write or treat SQLite as a production source. Validate every migration against disposable PostgreSQL before release and inspect the target database before applying. |
 | Delivery/operations | No Dockerfile, Compose file, hosting manifest, or CI deployment workflow was found. | Select a hosting provider only after the backend boundary and migration workflow are settled. Add automated checks and staged rollout before production. |
 
 ## 2. Route and endpoint inventory
@@ -49,7 +49,7 @@ There are no routed product areas for communities/channels, tasks/organization, 
 | Mount | Endpoints declared in router | Authentication/notes |
 |---|---|---|
 | `/auth` | `POST /signup`, `POST /signin`, `GET /user` | Signup/signin have an auth rate limit; `GET /user` requires the legacy token. No verify, forgot-password, reset-password, or phone route is registered. |
-| `/account` | `PATCH /privacy`, `PATCH /settings/password`, `PATCH /avatar`, `PATCH /bio`, `PATCH /theme`, `DELETE /`, `GET /search/:text`, `GET /:username` | Router-wide legacy authentication; password/delete handlers return static success responses. Search has no result limit. |
+| `/account` | `PATCH /privacy`, `PATCH /settings/password`, `PATCH /avatar`, `PATCH /bio`, `PATCH /theme`, `DELETE /`, `GET /search/:text`, `GET /:username` | Router-wide legacy authentication; password/delete handlers return explicit 501 responses. Search has no result limit. |
 | `/follow` | `GET /requests`, `PATCH /requests/accept/:id`, `PATCH /requests/decline/:id`, `POST /:id` | Router-wide legacy authentication; not wired into the current Supabase-authenticated UI. |
 | `/posts` | `POST /`, `POST /:postId/likes`, `GET /:postId/likes`, `GET /:postId`, `DELETE /:postId` | Router-wide legacy authentication; no feed-list endpoint. |
 | `/posts/:postId/comments` | `GET /`, `POST /`, `DELETE /:commentId`, `POST /:commentId/reactions`, `GET /:commentId/reactions` | Router-wide legacy authentication; source/docs include unfinished reaction behavior. |
@@ -57,7 +57,7 @@ There are no routed product areas for communities/channels, tasks/organization, 
 | `/ai` | `POST /generate`, `POST /chat` | Rate-limited but has no authentication middleware. |
 | Root | `GET /health`, `/uploads/*`, `/api` Swagger UI | Static local uploads are exposed; health is not proof of database/provider readiness. |
 
-Socket.IO additionally registers call signaling events (`call:join`, `call:leave`, `call:invite`, `call:offer`, `call:answer`, `call:ice-candidate`, `call:hangup`) and DM room/message events. It only accepts legacy JWTs; chat room joins and call rooms are not authorized against membership/participants.
+Socket.IO additionally registers call signaling events (`call:join`, `call:leave`, `call:invite`, `call:offer`, `call:answer`, `call:ice-candidate`, `call:hangup`) and DM room/message events. It accepts Supabase access tokens and mapped legacy JWTs. Protected room joins and signaling recheck the Supabase chat membership gateway; the transport test uses a local membership stub, so live Supabase membership and deployed RLS remain UNVERIFIED.
 
 ## 3. Environment and provider configuration
 
@@ -70,7 +70,7 @@ Never put secret values in frontend code, documentation, build artifacts, or che
 | `VITE_GIPHY_API_KEY` | GIPHY picker | Example placeholder only. Treat as public client key; configure provider limits and verify GIPHY attribution requirements. |
 | `VITE_MIXER_LOGO_URL` | Optional logo image | Optional; example is empty. |
 | `PORT`, `CLIENT_ORIGIN`, `NODE_ENV` | Express runtime/listener/CORS | `PORT` and `CLIENT_ORIGIN` appear in the backend example; set production values explicitly. Current listener uses `127.0.0.1`; production CORS includes a localhost allowance. |
-| `JWT_SECRET` | Legacy Express JWT | Previously tracked in `backend/.env`; staged removal does not erase history. Rotate and follow the approved history-remediation process. Do not reuse it. Retire this local JWT system once clients are migrated. |
+| `JWT_SECRET` | Legacy Express JWT | Previously tracked in `backend/.env`; current-branch deletion does not erase history. Rotate and follow the approved history-remediation process. Do not reuse it. Retire this local JWT system once clients are migrated. |
 | `DB_NAME` | Legacy SQLite filename | Example/default only. Do not use SQLite as the production canonical data store. |
 | `DEEPSEEK_API_KEY` | Backend AI provider | Read server-side only; not documented in checked-in example or tracked environment key list. Add only to a secret store if the AI BFF is retained. Authenticate/authorize and quota the route first. |
 | `GMAIL_HOST`, `GMAIL_USER`, `GMAIL_PASS` | Legacy Nodemailer module | Read by source but absent from the checked-in backend example. The current Supabase auth UI does not call an Express recovery route. Prefer Supabase Auth email configuration or document/configure a single tested mail delivery path. |
@@ -88,11 +88,11 @@ There are no Supabase migrations for posts, comments, follows, stories, saved po
 
 Before deploying the chat migration:
 
-1. Replace self-joinable `chat_members` inserts with a narrow, tested creation/invitation RPC; fix the recursive membership-select policy.
-2. Constrain membership updates and message updates to authorized ownership and chat relationships.
-3. Restrict private media reads to the owner or authorized chat members; uploader-folder checks alone do not authorize a chat participant.
-4. Make `ALTER PUBLICATION ... ADD TABLE` safe for repeat migration execution (or use a managed migration tool that applies each migration exactly once).
-5. Add role-specific RLS tests for anonymous, authenticated non-member, member, and owner cases, plus storage-object tests.
+1. Migration `0003` replaces direct chat-member insert policy with the narrow `create_direct_chat` RPC and non-recursive membership helper; staged/live grant verification remains required.
+2. Migration `0003` constrains read-marker updates and removes authenticated message update/delete grants; staged/live policy verification remains required.
+3. Migration `0003` restricts media reads to owner folders; shared chat-member media is not yet implemented.
+4. Migration `0002` now guards publication replay and skips baseline policy recreation after `0003`'s helper exists; explicit replay verification remains required.
+5. Local pgTAP role tests passed in disposable PostgreSQL/Supabase, but staging and production role/grant tests remain required.
 6. Confirm `supabase_realtime` table publication and provider project configuration in staging.
 
 Do not put the Supabase service-role key in the browser. If a privileged server action is necessary, isolate it in the server BFF and limit the operation, authorization, logging, and key scope.

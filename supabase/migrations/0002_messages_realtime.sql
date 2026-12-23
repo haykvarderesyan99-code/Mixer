@@ -21,22 +21,19 @@ create table if not exists public.chats (
 
 alter table public.chats enable row level security;
 
-drop policy if exists "chats_select_member" on public.chats;
-create policy "chats_select_member"
-  on public.chats for select
-  to authenticated
-  using (
-    exists (
-      select 1 from public.chat_members
-      where chat_id = id and user_id = auth.uid()
-    )
-  );
-
-drop policy if exists "chats_insert_authenticated" on public.chats;
-create policy "chats_insert_authenticated"
-  on public.chats for insert
-  to authenticated
-  with check (created_by = auth.uid());
+do $$
+begin
+  if to_regprocedure('public.is_chat_member(uuid)') is null then
+    execute $policy$
+      drop policy if exists "chats_insert_authenticated" on public.chats;
+      create policy "chats_insert_authenticated"
+        on public.chats for insert
+        to authenticated
+        with check (created_by = auth.uid());
+    $policy$;
+  end if;
+end;
+$$;
 
 -- ---------------------------------------------------------------------------
 -- 3. chat_members table
@@ -49,28 +46,38 @@ create table if not exists public.chat_members (
   primary key (chat_id, user_id)
 );
 
+do $$
+begin
+  if to_regprocedure('public.is_chat_member(uuid)') is null then
+    execute $policy$
+      drop policy if exists "chats_select_member" on public.chats;
+      create policy "chats_select_member"
+        on public.chats for select
+        to authenticated
+        using (
+          exists (
+            select 1 from public.chat_members
+            where chat_id = id and user_id = auth.uid()
+          )
+        );
+    $policy$;
+  end if;
+end;
+$$;
+
 alter table public.chat_members enable row level security;
 
-drop policy if exists "chat_members_select_own" on public.chat_members;
-create policy "chat_members_select_own"
-  on public.chat_members for select
-  to authenticated
-  using (user_id = auth.uid() or exists (
-    select 1 from public.chat_members cm2
-    where cm2.chat_id = chat_id and cm2.user_id = auth.uid()
-  ));
-
-drop policy if exists "chat_members_insert_own" on public.chat_members;
-create policy "chat_members_insert_own"
-  on public.chat_members for insert
-  to authenticated
-  with check (user_id = auth.uid());
-
-drop policy if exists "chat_members_update_own" on public.chat_members;
-create policy "chat_members_update_own"
-  on public.chat_members for update
-  to authenticated
-  using (user_id = auth.uid());
+do $$
+begin
+  if to_regprocedure('public.is_chat_member(uuid)') is null then
+    execute $policy$
+      drop policy if exists "chat_members_select_own" on public.chat_members;
+      drop policy if exists "chat_members_insert_own" on public.chat_members;
+      drop policy if exists "chat_members_update_own" on public.chat_members;
+    $policy$;
+  end if;
+end;
+$$;
 
 -- ---------------------------------------------------------------------------
 -- 4. messages table
@@ -95,46 +102,87 @@ create index if not exists messages_chat_id_created_at_idx
   on public.messages (chat_id, created_at desc)
   where deleted_at is null;
 
-drop policy if exists "messages_select_member" on public.messages;
-create policy "messages_select_member"
-  on public.messages for select
-  to authenticated
-  using (
-    exists (
-      select 1 from public.chat_members
-      where chat_id = messages.chat_id and user_id = auth.uid()
-    )
-  );
+do $$
+begin
+  if to_regprocedure('public.is_chat_member(uuid)') is null then
+    execute $policy$
+      drop policy if exists "messages_select_member" on public.messages;
+      create policy "messages_select_member"
+        on public.messages for select
+        to authenticated
+        using (
+          exists (
+            select 1 from public.chat_members
+            where chat_id = messages.chat_id and user_id = auth.uid()
+          )
+        );
 
-drop policy if exists "messages_insert_member" on public.messages;
-create policy "messages_insert_member"
-  on public.messages for insert
-  to authenticated
-  with check (
-    sender_id = auth.uid() and
-    exists (
-      select 1 from public.chat_members
-      where chat_id = messages.chat_id and user_id = auth.uid()
-    )
-  );
+      drop policy if exists "messages_insert_member" on public.messages;
+      create policy "messages_insert_member"
+        on public.messages for insert
+        to authenticated
+        with check (
+          sender_id = auth.uid() and
+          exists (
+            select 1 from public.chat_members
+            where chat_id = messages.chat_id and user_id = auth.uid()
+          )
+        );
 
-drop policy if exists "messages_update_own" on public.messages;
-create policy "messages_update_own"
-  on public.messages for update
-  to authenticated
-  using (sender_id = auth.uid());
+      drop policy if exists "messages_update_own" on public.messages;
+      create policy "messages_update_own"
+        on public.messages for update
+        to authenticated
+        using (
+          sender_id = auth.uid()
+          and exists (
+            select 1 from public.chat_members
+            where chat_id = messages.chat_id and user_id = auth.uid()
+          )
+        );
 
-drop policy if exists "messages_delete_own" on public.messages;
-create policy "messages_delete_own"
-  on public.messages for delete
-  to authenticated
-  using (sender_id = auth.uid());
+      drop policy if exists "messages_delete_own" on public.messages;
+      create policy "messages_delete_own"
+        on public.messages for delete
+        to authenticated
+        using (
+          sender_id = auth.uid()
+          and exists (
+            select 1 from public.chat_members
+            where chat_id = messages.chat_id and user_id = auth.uid()
+          )
+        );
+    $policy$;
+  end if;
+end;
+$$;
 
 -- ---------------------------------------------------------------------------
 -- 5. Enable Supabase Realtime for messages
 -- ---------------------------------------------------------------------------
-alter publication supabase_realtime add table public.messages;
-alter publication supabase_realtime add table public.chat_members;
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'messages'
+  ) then
+    alter publication supabase_realtime add table public.messages;
+  end if;
+
+  if not exists (
+    select 1
+    from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'chat_members'
+  ) then
+    alter publication supabase_realtime add table public.chat_members;
+  end if;
+end;
+$$;
 
 -- ---------------------------------------------------------------------------
 -- 6. Storage: media bucket for chat attachments
@@ -143,21 +191,32 @@ insert into storage.buckets (id, name, public)
 values ('media', 'media', false)
 on conflict (id) do nothing;
 
-drop policy if exists "media_select_authenticated" on storage.objects;
-create policy "media_select_authenticated"
-  on storage.objects for select
-  to authenticated
-  using (bucket_id = 'media');
+do $$
+begin
+  if to_regprocedure('public.is_chat_member(uuid)') is null then
+    execute $policy$
+      drop policy if exists "media_select_authenticated" on storage.objects;
+      create policy "media_select_authenticated"
+        on storage.objects for select
+        to authenticated
+        using (
+          bucket_id = 'media'
+          and (storage.foldername(name))[1] = auth.uid()::text
+        );
 
-drop policy if exists "media_insert_authenticated" on storage.objects;
-create policy "media_insert_authenticated"
-  on storage.objects for insert
-  to authenticated
-  with check (bucket_id = 'media' and (storage.foldername(name))[1] = auth.uid()::text);
+      drop policy if exists "media_insert_authenticated" on storage.objects;
+      create policy "media_insert_authenticated"
+        on storage.objects for insert
+        to authenticated
+        with check (bucket_id = 'media' and (storage.foldername(name))[1] = auth.uid()::text);
 
-drop policy if exists "media_delete_own" on storage.objects;
-create policy "media_delete_own"
-  on storage.objects for delete
-  to authenticated
-  using (bucket_id = 'media' and (storage.foldername(name))[1] = auth.uid()::text);
+      drop policy if exists "media_delete_own" on storage.objects;
+      create policy "media_delete_own"
+        on storage.objects for delete
+        to authenticated
+        using (bucket_id = 'media' and (storage.foldername(name))[1] = auth.uid()::text);
+    $policy$;
+  end if;
+end;
+$$;
 

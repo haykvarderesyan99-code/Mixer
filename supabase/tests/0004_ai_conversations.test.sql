@@ -3,12 +3,12 @@ begin;
 select plan(20);
 
 insert into auth.users (
-  id, aud, role, email, encrypted_password, email_confirmed_at,
+  id, aud, role, email, encrypted_password,
   raw_app_meta_data, raw_user_meta_data, created_at, updated_at
 )
 values
-  ('30000000-0000-4000-8000-000000000001', 'authenticated', 'authenticated', 'mixer-ai-a@example.invalid', '', now(), '{}', '{}', now(), now()),
-  ('30000000-0000-4000-8000-000000000002', 'authenticated', 'authenticated', 'mixer-ai-b@example.invalid', '', now(), '{}', '{}', now(), now())
+  ('30000000-0000-4000-8000-000000000001', 'authenticated', 'authenticated', 'mixer-ai-a@example.invalid', '', '{}', '{}', now(), now()),
+  ('30000000-0000-4000-8000-000000000002', 'authenticated', 'authenticated', 'mixer-ai-b@example.invalid', '', '{}', '{}', now(), now())
 on conflict (id) do nothing;
 
 insert into public.profiles (id, username, display_name)
@@ -68,6 +68,7 @@ select throws_ok(
             '30000000-0000-4000-8000-000000000001',
             'spoofed owner')$$,
   '42501',
+  null,
   'User B cannot insert a conversation owned by User A'
 );
 with updated as (
@@ -114,6 +115,7 @@ select throws_ok(
             'user',
             'attach to A')$$,
   '42501',
+  null,
   'User B cannot attach a message to User A conversation'
 );
 select throws_ok(
@@ -124,6 +126,7 @@ select throws_ok(
             'user',
             'spoof A ownership')$$,
   '42501',
+  null,
   'User B cannot spoof User A message ownership'
 );
 with updated as (
@@ -175,6 +178,7 @@ select throws_ok(
       'spoof'
     )$$,
   '42501',
+  null,
   'User B cannot insert usage owned by User A'
 );
 select throws_ok(
@@ -190,6 +194,7 @@ select throws_ok(
       'indirect-spoof'
     )$$,
   '42501',
+  null,
   'User B cannot attach usage to User A conversation'
 );
 select throws_ok(
@@ -197,12 +202,14 @@ select throws_ok(
     set operation = 'tampered'
     where id = '33000000-0000-4000-8000-000000000001'$$,
   '42501',
+  null,
   'User B cannot update User A usage'
 );
 select throws_ok(
   $$delete from public.ai_usage
     where id = '33000000-0000-4000-8000-000000000001'$$,
   '42501',
+  null,
   'User B cannot delete User A usage'
 );
 select is(

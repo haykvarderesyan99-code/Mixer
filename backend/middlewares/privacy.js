@@ -62,9 +62,12 @@ export const filterPrivateAccountData = (followModel) => {
                 // Send the modified response
                 return res.send(responseData);
             } catch (error) {
-                // If there's an error, send the original data
-                console.error('Privacy middleware error:', error);
-                return res.send(data);
+                console.error("Private-account visibility check failed.", {
+                    name: error instanceof Error ? error.name : "UnknownError",
+                });
+                return res.status(503).send({
+                    message: "Profile privacy could not be verified.",
+                });
             }
         };
 

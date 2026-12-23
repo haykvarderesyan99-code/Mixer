@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 
 import {
@@ -8,18 +8,27 @@ import {
 
 import "./index.css";
 
-import App from "./App";
-import Signup from "../pages/signup";
-import Login from "../pages/login";
-import NotFound from "../pages/notfound";
+import AuthGate from "./AuthGate";
 import Layout from "./layout";
-import ProfilePage from "../pages/profile";
-import SettingsPage from "../pages/settings";
-import FavoritesPage from "../pages/favorites";
-import BotsPage from "../pages/bots";
-import AboutPage from "../pages/about";
-import AcademyPage from "../pages/academy";
-import { AuthProvider } from "./lib/auth";
+
+const pageFallback = (
+  <main
+    className="grid min-h-screen place-items-center bg-slate-950 text-sm text-slate-300"
+    role="status"
+    aria-live="polite"
+  >
+    Loading Mixer…
+  </main>
+);
+
+function renderPage(importer: () => Promise<{ default: ComponentType }>) {
+  const Page = lazy(importer);
+  return (
+    <Suspense fallback={pageFallback}>
+      <Page />
+    </Suspense>
+  );
+}
 
 const router = createBrowserRouter([
   {
@@ -28,45 +37,45 @@ const router = createBrowserRouter([
     children: [
       {
         index: true,
-        element: <App />,
+        element: renderPage(() => import("./App")),
       },
       {
         path: "favorites",
-        element: <FavoritesPage />,
+        element: renderPage(() => import("../pages/favorites")),
       },
       {
         path: "bots",
-        element: <BotsPage />,
+        element: renderPage(() => import("../pages/bots")),
       },
       {
         path: "academy",
-        element: <AcademyPage />,
+        element: renderPage(() => import("../pages/academy")),
       },
       {
         path: "profile",
-        element: <ProfilePage />,
+        element: renderPage(() => import("../pages/profile")),
       },
       {
         path: "settings",
-        element: <SettingsPage />,
+        element: renderPage(() => import("../pages/settings")),
       },
       {
         path: "about",
-        element: <AboutPage />,
+        element: renderPage(() => import("../pages/about")),
       },
     ],
   },
   {
     path: "/signup",
-    element: <Signup />,
+    element: renderPage(() => import("../pages/signup")),
   },
   {
     path: "/login",
-    element: <Login />,
+    element: renderPage(() => import("../pages/login")),
   },
   {
     path: "*",
-    element: <NotFound />,
+    element: renderPage(() => import("../pages/notfound")),
   },
 ]);
 
@@ -76,7 +85,7 @@ createRoot(
 ).render(
 
   <StrictMode>
-    <AuthProvider><RouterProvider router={router} /></AuthProvider>
+    <AuthGate><RouterProvider router={router} /></AuthGate>
   </StrictMode>
 
 );

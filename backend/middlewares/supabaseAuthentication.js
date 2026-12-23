@@ -155,44 +155,48 @@ export async function verifySupabaseAccessToken(
     return claims;
 }
 
-export async function requireSupabaseUser(req, res, next) {
-    const authorization = req.get("authorization") || "";
-    const match = /^Bearer ([^\s]+)$/i.exec(authorization);
-    if (!match || match[1].length > 8192) {
-        emitSecurityEvent({
-            severity: "medium",
-            category: "authentication",
-            requestId: req.get("x-request-id"),
-            route: req.path,
-            outcome: "missing_or_malformed_bearer_token",
-            sourceIp: req.ip,
-            rule: "supabase_bearer_required",
-        });
-        return res.status(401).json({ message: "Unauthorized." });
-    }
-
-    try {
-        const claims = await verifySupabaseAccessToken(match[1]);
-        req.user = { id: claims.sub };
-        req.supabaseClaims = claims;
-        return next();
-    } catch (error) {
-        if (error instanceof InvalidAccessTokenError) {
+export function createRequireSupabaseUser({ verifyToken = verifySupabaseAccessToken } = {}) {
+    return async function requireSupabaseUser(req, res, next) {
+        const authorization = req.get("authorization") || "";
+        const match = /^Bearer ([^\s]+)$/i.exec(authorization);
+        if (!match || match[1].length > 8192) {
             emitSecurityEvent({
                 severity: "medium",
                 category: "authentication",
                 requestId: req.get("x-request-id"),
                 route: req.path,
-                outcome: "invalid_supabase_access_token",
+                outcome: "missing_or_malformed_bearer_token",
                 sourceIp: req.ip,
-                rule: "supabase_bearer_verification",
+                rule: "supabase_bearer_required",
             });
             return res.status(401).json({ message: "Unauthorized." });
         }
 
-        console.error("Supabase token verification is unavailable.", {
-            name: error instanceof Error ? error.name : "UnknownError",
-        });
-        return res.status(503).json({ message: "Authentication verification is temporarily unavailable." });
-    }
+        try {
+            const claims = await verifyToken(match[1]);
+            req.user = { id: claims.sub };
+            req.supabaseClaims = claims;
+            return next();
+        } catch (error) {
+            if (error instanceof InvalidAccessTokenError) {
+                emitSecurityEvent({
+                    severity: "medium",
+                    category: "authentication",
+                    requestId: req.get("x-request-id"),
+                    route: req.path,
+                    outcome: "invalid_supabase_access_token",
+                    sourceIp: req.ip,
+                    rule: "supabase_bearer_verification",
+                });
+                return res.status(401).json({ message: "Unauthorized." });
+            }
+
+            console.error("Supabase token verification is unavailable.", {
+                name: error instanceof Error ? error.name : "UnknownError",
+            });
+            return res.status(503).json({ message: "Authentication verification is temporarily unavailable." });
+        }
+    };
 }
+
+export const requireSupabaseUser = createRequireSupabaseUser();

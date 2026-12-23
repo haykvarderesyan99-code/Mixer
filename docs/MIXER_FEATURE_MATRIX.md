@@ -2,6 +2,8 @@
 
 > **Implementation follow-up:** The Supabase AI bearer-token guard and request bounds have unit coverage only; provider calls and live JWT/JWKS configuration remain untested. The `0003_chat_authorization.sql` direct-chat/RLS foundation and negative pgTAP cases are present but unapplied and unrun. Current frontend messaging/feed flows remain local/demo behavior; these backend changes do not make those flows end-to-end. Use [IMPLEMENTATION_ROADMAP.md](./IMPLEMENTATION_ROADMAP.md) for phase completion criteria.
 
+> **Current validation (2026-11-20):** `npm test` passed (11 backend tests, frontend production build, and frontend lint); `cd frontend && npx tsc --noEmit` passed. Root `npm audit` reports zero advisories. Backend `npm audit` reports 10 advisories (1 critical, 5 high, 2 moderate, 2 low); proposed remediation requires breaking upgrades. PostgreSQL/RLS tests and live provider/auth integrations were not run because Supabase CLI, `psql`, and Docker are unavailable.
+
 > **Audit Standard:** Empirical Verification (Static Code Analysis, AST Inspection & Dynamic Testing)  
 > **Source re-validation:** November 12, 2026. This repository review was static except for the build/lint/syntax checks recorded below; no live provider, browser, or RLS integration tests were run. The addendum at the end supersedes earlier claims of live verification.
 > **Classification Key:**

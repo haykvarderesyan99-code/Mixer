@@ -1,16 +1,19 @@
 import { startTransition, useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "./lib/auth-context";
+import { setChatVersion } from "./api";
 import AIAssistantPanel from "./components/AIAssistantPanel";
 import ChatWindow from "./components/ChatWindow";
 import ContactButton from "./components/ContactButton";
 import CommunityCard from "./components/CommunityCard";
-import NotificationPanel from "./components/NotificationPanel";
+import PersistentNotifications from "./components/PersistentNotifications";
 import PostCard from "./components/PostCard";
 import ProfileCard from "./components/ProfileCard";
 import TutorialCard from "./components/TutorialCard";
 import CallPanel from "./components/CallPanel";
 import UserSearch from "./components/UserSearch";
+import PersistentChatWorkspace from "./components/PersistentChatWorkspace";
+import PersistentFeed from "./components/PersistentFeed";
 import type { VoiceMessage } from "./hooks/useVoiceRecorder";
 import type { IGif } from "@giphy/js-types";
 
@@ -200,7 +203,8 @@ const initialState = (): WorkspaceState => {
 };
 
 export default function App() {
-  const { user } = useAuth();
+  const { user, configured, loading: authLoading } = useAuth();
+  const persistentChatEnabled = configured && Boolean(user?.id);
   const [state, setState] = useState<WorkspaceState>(initialState);
   const [posts, setPosts] = useState<Post[]>(() => {
     try {
@@ -238,7 +242,7 @@ export default function App() {
   // Phase 1: identity comes from Supabase. The legacy Express user/chat fetch
   // was removed; chat data wiring moves to Supabase Realtime in Phase 2.
   const authDisplayName = (user?.user_metadata?.display_name ?? user?.user_metadata?.username ?? null) as string | null;
-  const username = authDisplayName ?? state.username;
+  const username = configured ? authDisplayName ?? user?.email ?? "Mixer member" : state.username;
   const [searchParams, setSearchParams] = useSearchParams();
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -308,13 +312,11 @@ export default function App() {
     }));
 
     // Persist to backend (best-effort)
-    import("./api").then(({ setChatVersion }) => {
-      try {
-        setChatVersion(id.replace(/^chat-/, ""), version).catch(() => undefined);
-      } catch {
-        // ignore
-      }
-    });
+    try {
+      setChatVersion(id.replace(/^chat-/, ""), version).catch(() => undefined);
+    } catch {
+      // ignore
+    }
   };
 
   const handleContactSelect = (id: string) => {
@@ -590,36 +592,62 @@ export default function App() {
     setState((prev) => ({ ...prev, savedNotice: "Workspace saved locally" }));
   };
 
+  // Session contract §8: never render the sign-in card while the initial
+  // session restoration is still in flight.
+  if (configured && authLoading) {
+    return (
+      <main className="grid min-h-[60vh] place-items-center px-6 text-center text-slate-300" role="status" aria-live="polite">
+        <p className="text-sm">Restoring your session...</p>
+      </main>
+    );
+  }
+
+  if (configured && !user) {
+    return (
+      <main className="grid min-h-[60vh] place-items-center px-6 text-center text-slate-200">
+        <div className="max-w-md rounded-3xl border border-slate-700 bg-slate-950/80 p-8">
+          <h1 className="text-2xl font-semibold text-white">Sign in to Mixer</h1>
+          <p className="mt-3 text-sm text-slate-400">Your account is required to open private conversations.</p>
+          <Link to="/login" className="mt-6 inline-flex rounded-full bg-indigo-500 px-5 py-3 text-sm font-semibold text-white">Go to sign in</Link>
+        </div>
+      </main>
+    );
+  }
+
   return (
     <div className="space-y-6">
-      {state.activeCall && activeContact && state.activeCall !== "Screen" ? <CallPanel mode={state.activeCall} room={activeContact.id} contactName={activeContact.name} onEnd={handleEndCall} /> : null}
-      {state.activeCall === "Screen" ? <div className="flex items-center justify-between rounded-3xl border border-emerald-400/30 bg-emerald-400/10 px-5 py-4 text-sm text-emerald-100"><span>Screen sharing is ready in the Mixer workspace.</span><button type="button" onClick={handleEndCall} className="rounded-full border border-emerald-300/30 px-3 py-1">End</button></div> : null}
+      {!persistentChatEnabled && state.activeCall && activeContact && state.activeCall !== "Screen" ? <CallPanel mode={state.activeCall} room={activeContact.id} contactName={activeContact.name} onEnd={handleEndCall} /> : null}
+      {!persistentChatEnabled && state.activeCall === "Screen" ? <div className="flex items-center justify-between rounded-3xl border border-emerald-400/30 bg-emerald-400/10 px-5 py-4 text-sm text-emerald-100"><span>Screen sharing is ready in the Mixer workspace.</span><button type="button" onClick={handleEndCall} className="rounded-full border border-emerald-300/30 px-3 py-1">End</button></div> : null}
       <section className="rounded-[28px] border border-white/10 bg-slate-900/80 p-5 shadow-2xl shadow-black/20">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <p className="text-sm uppercase tracking-[0.3em] text-pink-400">Mixer Home</p>
             <h1 className="mt-2 text-3xl font-semibold text-white sm:text-4xl">Your premium social network studio</h1>
             <p className="mt-3 max-w-2xl text-sm text-slate-400 sm:text-base">
-              Build posts, manage contacts, launch communities, and create AI-powered stories from one futuristic dashboard.
+              {persistentChatEnabled
+                ? "Find public profiles and send private messages from your authenticated Mixer account."
+                : "Explore the Mixer dashboard demo, with changes stored in this browser."}
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={saveWorkspace} className="rounded-full bg-gradient-to-r from-indigo-500 to-pink-500 px-4 py-2 text-sm font-semibold text-white">
-              Save progress
-            </button>
-            <Link to="/academy" className="rounded-full border border-slate-700 px-4 py-2 text-sm text-slate-300 hover:border-indigo-500">
-              Mixer Academy
-            </Link>
-          </div>
+          {!persistentChatEnabled ? (
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={saveWorkspace} className="rounded-full bg-gradient-to-r from-indigo-500 to-pink-500 px-4 py-2 text-sm font-semibold text-white">
+                Save progress
+              </button>
+              <Link to="/academy" className="rounded-full border border-slate-700 px-4 py-2 text-sm text-slate-300 hover:border-indigo-500">
+                Mixer Academy
+              </Link>
+            </div>
+          ) : null}
         </div>
 
         <div className="mt-5 flex flex-wrap items-center gap-2 text-sm text-slate-300">
-          <span className="rounded-full bg-emerald-500/12 px-3 py-1 text-emerald-300">{username ? `Connected as ${username}` : "Local demo mode"}</span>
-          <span className="rounded-full border border-slate-700 px-3 py-1">{state.savedNotice || "Everything saves locally"}</span>
+          <span className="rounded-full bg-emerald-500/12 px-3 py-1 text-emerald-300">{persistentChatEnabled ? `Connected as ${username}` : "Local demo mode"}</span>
+          <span className="rounded-full border border-slate-700 px-3 py-1">{state.savedNotice || (persistentChatEnabled ? "Private messages use your authenticated account" : "Demo changes save in this browser")}</span>
         </div>
       </section>
 
-      {state.createMode ? (
+      {state.createMode && !configured ? (
         <section className="rounded-[28px] border border-white/10 bg-slate-950/80 p-6 shadow-2xl shadow-black/20">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div>
@@ -691,7 +719,7 @@ export default function App() {
         </section>
       ) : null}
 
-      <section className="rounded-[28px] border border-white/10 bg-slate-950/80 p-5 shadow-2xl shadow-black/20">
+      {!persistentChatEnabled ? <section className="rounded-[28px] border border-white/10 bg-slate-950/80 p-5 shadow-2xl shadow-black/20">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <p className="text-sm uppercase tracking-[0.3em] text-pink-400">Stories</p>
@@ -715,10 +743,17 @@ export default function App() {
             </button>
           ))}
         </div>
-      </section>
+      </section> : null}
 
       <div className="grid gap-6 xl:grid-cols-[1.15fr_0.95fr]">
         <section className="space-y-6">
+          {persistentChatEnabled && user?.id ? (
+            <div className="space-y-6">
+              <PersistentFeed />
+              <PersistentChatWorkspace userId={user.id} />
+            </div>
+          ) : (
+          <>
           <div className="rounded-[28px] border border-white/10 bg-slate-950/80 p-6 shadow-2xl shadow-black/20">
             <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
               <div>
@@ -809,9 +844,11 @@ export default function App() {
               ))}
             </div>
           </div>
+          </>
+          )}
         </section>
 
-        <section className="space-y-5">
+        {!persistentChatEnabled ? <section className="space-y-5">
             {visiblePosts.map((post) => (
             <PostCard
               key={post.id}
@@ -821,9 +858,9 @@ export default function App() {
               onShare={handleShare}
             />
           ))}
-        </section>
+        </section> : null}
 
-        {state.openChats.length ? (
+        {!persistentChatEnabled && state.openChats.length ? (
           <section className="space-y-4 lg:col-span-2">
             <div className="flex flex-wrap gap-4">
               {state.openChats.map((id) => {
@@ -873,7 +910,7 @@ export default function App() {
           </section>
         ) : null}
 
-        <section className="space-y-6">
+        {!persistentChatEnabled ? <section className="space-y-6">
           <ProfileCard
             name="Nova Pulse"
             handle="@nova"
@@ -887,18 +924,12 @@ export default function App() {
 
           <AIAssistantPanel onGenerate={handleGenerateAi} history={aiHistory} />
 
-          <NotificationPanel
-            notifications={[
-              { id: "n1", title: "New follower", message: "Ava joined your Mixer community.", time: "2m ago" },
-              { id: "n2", title: "Post saved", message: "Your story has been shared successfully.", time: "18m ago" },
-              { id: "n3", title: "AI suggestion ready", message: "A brand tone caption is waiting in the AI studio.", time: "1h ago" },
-            ]}
-          />
-        </section>
+          <PersistentNotifications />
+        </section> : null}
       </div>
 
       <div className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">
-        <section className="space-y-6">
+        {!persistentChatEnabled ? <section className="space-y-6">
           <div className="rounded-[28px] border border-white/10 bg-slate-900/80 p-5 shadow-xl">
             <div className="flex items-center justify-between gap-3">
               <div>
@@ -923,9 +954,9 @@ export default function App() {
               />
             </div>
           </div>
-        </section>
+        </section> : null}
 
-        <section className="space-y-6">
+        {!persistentChatEnabled ? <section className="space-y-6">
           <div className="rounded-[28px] border border-white/10 bg-slate-950/80 p-6 shadow-2xl shadow-black/20">
             <div className="flex items-center justify-between gap-3">
               <div>
@@ -973,7 +1004,7 @@ export default function App() {
               <CommunityCard title="AI Voice Lab" description="Launch next-level reels, captions, and marketing posts." members="3.1K" activity="Live" category="AI" />
             </div>
           </div>
-        </section>
+        </section> : null}
       </div>
     </div>
   );

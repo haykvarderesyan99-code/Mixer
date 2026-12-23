@@ -9,7 +9,8 @@ export class AccountService {
         chatService,
         sequelize,
         Op,
-        SAFE_USER
+        SAFE_USER,
+        blockModel = null
     ) {
         this.userModel = userModel;
         this.followModel = followModel;
@@ -26,10 +27,11 @@ export class AccountService {
     }
 
     async findUser(params) {
+        // Soft-deleted users must not be resolvable through profile/account
+        // lookups (identity contract §3: deactivated accounts are not visible).
         return await this.userModel.findOne({
             where: params,
             attributes: this.SAFE_USER,
-            paranoid: false,
             include: [
                 {
                     model: this.followModel,
@@ -83,6 +85,15 @@ export class AccountService {
             attributes: [...this.SAFE_USER, "password"],
             paranoid: false,
         });
+    }
+
+    /** True if either user has blocked the other. */
+    async isBlockedEitherWay(a, b) {
+        if (!this.blockModel || !a || !b) return false;
+        const found = await this.blockModel.findOne({
+            where: { [this.Op.or]: [{ blockerId: a, blockedId: b }, { blockerId: b, blockedId: a }] },
+        });
+        return Boolean(found);
     }
 
     async getRelationshipStatus(currentUserId, targetUserId) {

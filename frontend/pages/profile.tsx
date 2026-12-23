@@ -6,6 +6,7 @@ import { supabase, supabaseConfigured } from "../src/lib/supabase";
 import { ensureProfile } from "../src/lib/profiles";
 import type { Profile } from "../src/types/database";
 import { useAuth } from "../src/lib/auth-context";
+import { getFollowerCounts } from "../src/api";
 
 const PROFILE_STORAGE_KEY = "mixer-profile-v1";
 const defaultProfile: ProfileData = {
@@ -36,6 +37,17 @@ export default function ProfilePage() {
     }
   });
   const [glowingFrame, setGlowingFrame] = useState(() => window.localStorage.getItem("mixer-profile-frame") === "true");
+  const { legacyUserId } = useAuth();
+  const [counts, setCounts] = useState<{ followers: number; following: number } | null>(null);
+
+  useEffect(() => {
+    if (legacyUserId === null) return;
+    let active = true;
+    getFollowerCounts(legacyUserId)
+      .then((c) => { if (active) setCounts(c); })
+      .catch(() => { if (active) setCounts(null); });
+    return () => { active = false; };
+  }, [legacyUserId]);
 
   useEffect(() => {
     if (typeof window !== "undefined" && !configured) {
@@ -153,8 +165,8 @@ export default function ProfilePage() {
           avatar={profile.avatar ?? undefined}
           onAvatarChange={handleAvatarChange}
           glowingFrame={glowingFrame}
-          followers="24.8K"
-          following="3.1K"
+          followers={counts ? String(counts.followers) : "—"}
+          following={counts ? String(counts.following) : "—"}
           posts="128"
           achievements={["AI Creator", "Community Host", "Premium Member"]}
         />

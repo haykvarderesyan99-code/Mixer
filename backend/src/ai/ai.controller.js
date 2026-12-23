@@ -1,9 +1,14 @@
 import { validateAIRequest } from "./ai.validation.js";
+import { listConfiguredModels } from "./providers.js";
 
 export class AIController {
     constructor(aiService) {
         this.aiService = aiService;
     }
+
+    models = (req, res) => {
+        return res.status(200).json({ providers: listConfiguredModels() });
+    };
 
     generate = async (req, res) => {
         const validation = validateAIRequest(req.body);

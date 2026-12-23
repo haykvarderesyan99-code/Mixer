@@ -7,7 +7,7 @@ import deleteChatValidator from "./validators/delete-chat.validator.js";
 import deleteMessageValidator from "./validators/delete-message.validator.js";
 import { ChatController } from "./chat.controller.js";
 import { ChatService } from "./chat.service.js";
-import { isAuthenticated } from "../../middlewares/authentication.js";
+import { requireLinkedSupabaseUser } from "../../middlewares/identityAuthentication.js";
 import { authService } from "../auth/auth.provider.js";
 import { SAFE_USER } from "../../lib/attributes.js";
 import { sequelize } from "../../config/database/database.config.js";
@@ -34,7 +34,7 @@ loader.services = {
 };
 
 loader.middlewares = {
-    isAuthenticated: isAuthenticated.bind(null, authService),
+    isAuthenticated: requireLinkedSupabaseUser,
 };
 
 loader.validators = {

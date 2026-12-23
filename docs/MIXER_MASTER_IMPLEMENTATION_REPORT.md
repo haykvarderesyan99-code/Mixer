@@ -1,13 +1,88 @@
 # Mixer Master Implementation Report
 
+## Session update (2026-12-21, Phase 4 notifications)
+- Persistent notification model/service/routes (recipient-owned, dedupe, self-notify guard, mark read/all, delete, pagination). Wired into like/comment/follow. Migration additive/idempotent (isolated test only).
+- Frontend real notification center replacing demo data. **90 pass** backend incl. transport; tsc/lint/build pass; audits clean; SQLite 11 users ok. No commit/push/deploy. Copilot review NOT PERFORMED. Status **PARTIALLY DELIVERED**.
+
+## Session update (2026-12-21, Phase 3 AI infrastructure + realtime UI)
+- **AI:** centralized provider registry + multi-provider `AIService` (DeepSeek/Anthropic/OpenAI/Groq/Gemini), per-model context budgeting (prevents Groq gpt-oss TPM/context oversize), OpenAI + Anthropic request formats, normalized 413/429/timeout errors, fallback, `/ai/models`, secret-free listing. 7 new unit tests (mock fetch). Real provider calls **BLOCKED** — no API keys in env (checked names only).
+- **AI UI:** `AIAssistantPanel.tsx` rewritten — model/provider selector, modes + tone, history, Stop/Regenerate/Copy/Retry, honest availability state.
+- **Realtime UI:** `useSocket` + `PersistentChatWorkspace` wired for typing, presence, read receipts.
+- **Verification:** backend incl. transport **89 pass / 0 fail / 0 skip** (exit 0); tsc/lint/build pass; audits 0 vulnerabilities; SQLite 11 users / 11 unmapped, integrity ok. No commit/push/deploy. Copilot review NOT PERFORMED.
+- Overall status: **PARTIALLY DELIVERED.**
+
+## Session update (2026-12-21, Phase 3B: saved posts, blocking, realtime)
+- **Saved posts:** `SavedPost` model (+ unique `(userId,postId)`), `PostService` save/unsave/list with visibility (own/public/approved-follower-private), fail-closed; `GET /posts/saved`, `POST/DELETE /posts/:postId/save`; additive migration; `savedPosts.test.js`; frontend `favorites.tsx` wired to real API.
+- **Blocking:** `Block` model, `/blocks` router (GET/POST/DELETE), self/missing/invalid guards, idempotent, removes follows both directions, enforced in follow validator, profile view (404), feed exclusion, saved-post visibility; unblock does not recreate follows; `blocking.test.js`; `settings.tsx` real blocked list.
+- **Realtime:** `dm:typing`, `dm:read`, `presence:subscribe`/`presence:update` in `socketHandlers.js` — membership-authorized, server-derived identity, outsider rejected; `socketTypingPresence.test.js`.
+- **Verification:** backend incl. transport **82 pass / 0 fail / 0 skip** (exit 0); tsc/lint/build pass; audits 0 vulnerabilities. Production SQLite untouched: 11 users / 11 unmapped, integrity ok; migrations tested only on isolated DB; no commit/push/deploy.
+- **Overall status: PARTIALLY DELIVERED.** Copilot review: NOT PERFORMED.
+
+## Session update (2026-12-20, Phase 3B cont. 2)
+- **Socket auth startup fix:** removed obsolete `JWT_SECRET` startup requirement and dead legacy `io.use` branch from `backend/index.js`; now uses `createSocketAuthMiddleware()`. Proven with `backend/test/startupWithoutLegacySecret.test.js` (production start without `.env`/`JWT_SECRET`, temp DB, `/health` 200). Confirmed no remaining non-Supabase `JWT_SECRET` consumers.
+- **Frontend likes:** `api.ts` `getPostLikes`/`togglePostLike`; `PersistentFeed.tsx` loads per-post like state, renders count + Like/Unlike with pending guard and error handling, re-syncs from server.
+- **Tests:** full backend incl. transport **79 pass / 0 fail / 0 skip** (exit 0); tsc/lint/build pass. Read-only SQLite: 11 users / 11 unmapped, integrity ok. No commit/push/deploy.
+- See `docs/MIXER_AGENT_HANDOFF.md`, `docs/MIXER_FEATURE_COMPLETION_MATRIX.md`, `docs/AI_TASKBOARD.md`.
 **Updated:** 2026-12-20  
 **Branch:** `feature/mixer-integration-audit`  
-**Scope of this update:** Phase 2C — reference-verified legacy auth dead-code removal, identity-spoofing regression, full verification, and the first focused commit of this workstream (Phase 2A/2B records retained below).
+**HEAD:** `7108c85` (Phase 2C); Phase 3A/3B uncommitted on working tree.
 
-## Executive status
+## Phase 3B completion summary (latest)
 
-Phase 2 is now substantially complete on the code side: one authentication architecture (Supabase Auth -> verified token -> server-side SQLite mapping), legacy credential issuance routes/middleware/services removed across Phases 2A-2C, and the identity middleware proven immune to client-asserted legacy ids by a new regression test. Full backend suite (including real Socket.IO transport) passes 63/63; frontend lint/typecheck/build pass. Remote Supabase RLS state remains **UNVERIFIED** (owner-controlled blocker). No production data, migrations, backups, or deployments were touched.
+- **Social graph:** follow service/controller/router extended with `unfollow`, followers/following lists (approved-only), and follow status; verified by `test/socialGraph.test.js` on isolated real SQLite.
+- **Personalized feed:** `PostService.findFollowingAuthorIds` + optional `followModel`; `getFeed?scope=following`; additive idempotent `posts_author_created_idx` migration; `test/feedIndexMigration.test.js`. Default all-posts feed unchanged.
+- **Frontend:** feed `All|Following` scope toggle; real follower/following counts on profile page (removed hardcoded 24.8K/3.1K).
+- **Verification:** backend `MIXER_SOCKET_TRANSPORT_TEST=1 npm test` → **72/72 pass**; `npm run lint` + `npm run build` pass; audits 0 vulnerabilities; `git diff --check` clean; 11 legacy users preserved; remote RLS BLOCKED.
+- **Verdict:** core Phase 3B social graph + feed slice delivered; likes/reactions product wiring, follow-request accept/reject, messaging realtime polish, calls, notifications, media/R2 and live AI remain incomplete/blocked.
+- Full detail: `docs/MIXER_PHASE_3B_IMPLEMENTATION_REPORT.md`; handover: `docs/MIXER_PHASE_3B_CHECKPOINT.md`.
 
+---
+
+## Phase 3A completion summary (latest)
+
+- **Profile privacy (Task A):** verified `/account/:username` already enforces `filterPrivateAccountData`; prior Phase 2D "defect" was incorrect. Existing privacy tests pass.
+- **Persistent posts/comments (Task B):** fixed `findPosts` include alias bug (`comments`→`postComments`); added `updatePost`, `findPostsByAuthors`; mounted `GET /posts` feed (pagination) and `PATCH /posts/:postId` (ownership validator); `getPostInfo` returns 404. Verified with isolated real-SQLite `postsIntegration.test.js` and fixed `feed.test.js`.
+- **DB integrity (Task C):** ownership, parent-post existence, comment cascade verified on isolated SQLite; no migration; 11 legacy users preserved (`total:11, unmapped:11`). Remote RLS BLOCKED.
+- **Frontend feed (Task D):** added typed feed/comment calls in `frontend/src/api.ts`; new `PersistentFeed.tsx` with loading/empty/error/pagination/create/edit/delete/ownership/comments; mounted in `App.tsx` authenticated branch. Lint + production build pass.
+- **Tests:** backend `npm test` → 70 tests (68 pass, 2 skipped opt-in); `MIXER_SOCKET_TRANSPORT_TEST=1` → 70/70; frontend lint/build pass; audits 0 vulnerabilities; `git diff --check` pass.
+- **Verdict:** COMPLETE WITH BLOCKERS. Full evidence: `docs/MIXER_PHASE_3A_IMPLEMENTATION_REPORT.md`; handover: `docs/MIXER_PHASE_3A_CHECKPOINT.md`.
+
+---
+
+## Phase 2D completion summary
+
+
+- Actual repo `/Users/amalya/Mixer`, branch `feature/mixer-integration-audit`, HEAD `7108c85`. At final checkpoint: **73 modified tracked, 14 deleted tracked, 48 untracked, 0 staged (135 total status entries)**. Extensive pre-existing Phase 0-2 work was preserved. No commit or push in this Phase 2D session.
+- Local SQLite read-only query verified 11 `Users` records; 11 are unmapped. No SQLite writes/deletes/migrations/placeholder cleanup executed.
+- Completed targeted post tag/title validation, comment validation and parent-post existence checks; new regression tests in `backend/test/inputValidation.test.js` cover invalid, oversized, null/missing, and legitimate cross-user public comment behavior. Tests are HTTP/service harnesses against isolated in-memory fakes and do not substitute for remote Supabase RLS.
+- Confirmed a real remaining privacy defect: public `/account/:username` route does not apply `middlewares/privacy.js`; private profile filtering is not enforced there. This is not silently fixed in Phase 2D because relationship semantics, response conventions and the UI's privacy setting require a scoped design/test. It blocks expanding private social data and is recorded as P1.
+- Frontend home interactions are primarily mock/local state; persistent Supabase/Socket.IO messaging path exists, but the app flag and production configuration were not verified. CallPanel is not mounted and call-start changes local state. R2/Sentry/email integrations absent in active source; LiveKit token backend exists but no frontend client. AI endpoint exists; main App demo handler persists nothing.
+- Remote RLS is unverified; Docker available, Supabase CLI unavailable. Browser QA failed to connect to Vite (`ERR_ADDRESS_INVALID` / no service on 127.0.0.1:5173); no authenticated browser flow executed.
+
+## Verification run (2026-12-20)
+- `npm run test` — **PASS**, backend tests plus frontend TypeScript check, Vite production build and ESLint.
+- `MIXER_SOCKET_TRANSPORT_TEST=1 npm --prefix backend test` — **65 passed, 0 failed, 0 skipped** (includes live local Socket.IO transport and new targeted validation tests).
+- `npm --prefix backend audit --omit=dev` — 0 vulnerabilities.
+- `npm --prefix frontend audit` — 0 vulnerabilities.
+- `npm audit --omit=dev` — 0 vulnerabilities.
+- `git diff --check` — pass.
+- `supabase --version` — blocked, command not found; remote DB/RLS tests not run.
+- SQLite read-only query — 11 total legacy users, all unmapped.
+- Secret pattern scan (tracked source/doc scope, excluding dependencies, env, SQLite) — no common live-key/JWT patterns found; not a substitute for dedicated secret scanner.
+
+## Phase 3A readiness
+
+**READY WITH BLOCKERS — Phase 3A can begin, scoped to one authenticated persistence vertical slice.** The minimum identity and backend test foundation exists and local transport/authorization tests pass. Preserve SQLite’s 11 legacy accounts. Do not expand private profile/social access or treat the current home mock feed as working persistence until the `/account/:username` privacy policy gap is closed and API ownership tests are added. Remote RLS/deployment remains owner/infrastructure-blocked.
+
+Detailed classifications, actual worktree counts, exact file inventory, prior-phase provenance, integration status and next tasks: `docs/MIXER_PHASE_2D_READINESS_REPORT.md`.
+
+## Exact next task
+
+Fix and test `/account/:username` private-profile filtering (owner, approved follower, non-follower, missing-user cases), then implement a narrow authenticated post-feed read/write vertical slice with ownership and isolated persistence tests against a non-production DB. Do not migrate, delete, or merge existing SQLite users.
+
+---
+
+## Phase 2C — Legacy auth dead-code removal + identity spoofing regression (previously recorded)
 ## Phase 2C (this session)
 
 ### Starting state

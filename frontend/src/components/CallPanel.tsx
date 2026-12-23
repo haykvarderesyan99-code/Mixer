@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { io, type Socket } from "socket.io-client";
-import { supabase, supabaseConfigured } from "../lib/supabase";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useAuth } from "../lib/auth-context";
+import { useSocket } from "../hooks/useSocket";
 
 type CallPanelProps = {
   mode: "Voice" | "Video";
@@ -9,23 +9,63 @@ type CallPanelProps = {
   onEnd: () => void;
 };
 
-const apiUrl = import.meta.env.VITE_API_URL || "http://localhost:4002";
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export default function CallPanel({ mode, room, contactName, onEnd }: CallPanelProps) {
   const localVideo = useRef<HTMLVideoElement>(null);
   const remoteVideo = useRef<HTMLVideoElement>(null);
   const peer = useRef<RTCPeerConnection | null>(null);
-  const socket = useRef<Socket | null>(null);
   const stream = useRef<MediaStream | null>(null);
+  const sendOfferRef = useRef<(() => Promise<void>) | null>(null);
   const [status, setStatus] = useState("Checking camera and microphone...");
   const [muted, setMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(mode === "Voice");
+  const { session } = useAuth();
+  const token = session?.access_token ?? null;
+  const sendCallSignalRef = useRef<
+    ((event: "call:offer" | "call:answer" | "call:ice-candidate" | "call:hangup" | "call:invite", payload: Record<string, unknown>) => void) | null
+  >(null);
+
+  const handleCallEvent = useCallback((
+    event: "call:peer-joined" | "call:invite" | "call:offer" | "call:answer" | "call:ice-candidate" | "call:hangup",
+    payload: Record<string, unknown>,
+  ) => {
+    if (!peer.current) return;
+    if (event === "call:peer-joined") {
+      void sendOfferRef.current?.();
+    }
+    if (event === "call:offer" && typeof payload.offer === "object" && payload.offer) {
+      void (async () => {
+        await peer.current?.setRemoteDescription(payload.offer as RTCSessionDescriptionInit);
+        const answer = await peer.current?.createAnswer();
+        if (!answer || !peer.current) return;
+        await peer.current.setLocalDescription(answer);
+        sendCallSignalRef.current?.("call:answer", { room, answer });
+        setStatus(`${contactName} joined the call`);
+      })();
+    }
+    if (event === "call:answer" && typeof payload.answer === "object" && payload.answer) {
+      void peer.current.setRemoteDescription(payload.answer as RTCSessionDescriptionInit);
+      setStatus(`${contactName} joined the call`);
+    }
+    if (event === "call:ice-candidate" && typeof payload.candidate === "object" && payload.candidate) {
+      void peer.current.addIceCandidate(payload.candidate as RTCIceCandidateInit);
+    }
+    if (event === "call:hangup") onEnd();
+  }, [contactName, onEnd, room]);
+
+  const { joinCall, leaveCall, sendCallSignal } = useSocket({
+    token,
+    onCallEvent: handleCallEvent,
+  });
+  useEffect(() => {
+    sendCallSignalRef.current = sendCallSignal;
+  }, [sendCallSignal]);
 
   useEffect(() => {
     let cancelled = false;
 
     const setupLocalMedia = async () => {
-      const token = supabaseConfigured ? (await supabase.auth.getSession()).data.session?.access_token : localStorage.getItem("social-network-token");
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         if (!cancelled) setStatus("This browser does not support live media for calls.");
         return;
@@ -46,53 +86,31 @@ export default function CallPanel({ mode, room, contactName, onEnd }: CallPanelP
         if (localVideo.current) localVideo.current.srcObject = media;
         if (!cancelled) setStatus(`Ready for ${mode.toLowerCase()} call with ${contactName}`);
 
-        if (token) {
+        if (token && UUID_PATTERN.test(room)) {
           const connection = new RTCPeerConnection({
             iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
           });
           peer.current = connection;
-          const client = io(apiUrl, { auth: { token }, autoConnect: false });
-          socket.current = client;
-
-          const sendOffer = async () => {
+          sendOfferRef.current = async () => {
             const offer = await connection.createOffer();
             await connection.setLocalDescription(offer);
-            client.emit("call:offer", { room, offer });
+            sendCallSignal("call:offer", { room, offer });
             setStatus(`Calling ${contactName}...`);
           };
-
-          client.on("connect", () => {
-            client.emit("call:join", { room });
-            client.emit("call:invite", { room, mode });
-          });
-          client.on("call:peer-joined", () => void sendOffer());
-          client.on("connect_error", () => setStatus("Call signaling is unavailable. Local preview still works."));
-          client.on("call:offer", async ({ offer }: { offer: RTCSessionDescriptionInit }) => {
-            await connection.setRemoteDescription(offer);
-            const answer = await connection.createAnswer();
-            await connection.setLocalDescription(answer);
-            client.emit("call:answer", { room, answer });
-            setStatus(`${contactName} joined the call`);
-          });
-          client.on("call:answer", ({ answer }: { answer: RTCSessionDescriptionInit }) => {
-            void connection.setRemoteDescription(answer);
-            setStatus(`${contactName} joined the call`);
-          });
-          client.on("call:ice-candidate", ({ candidate }: { candidate: RTCIceCandidateInit }) => {
-            void connection.addIceCandidate(candidate);
-          });
-          client.on("call:hangup", onEnd);
           connection.onicecandidate = (event) => {
-            if (event.candidate) client.emit("call:ice-candidate", { room, candidate: event.candidate });
+            if (event.candidate) sendCallSignal("call:ice-candidate", { room, candidate: event.candidate });
           };
           connection.ontrack = (event) => {
             if (remoteVideo.current) remoteVideo.current.srcObject = event.streams[0];
           };
 
           media.getTracks().forEach((track) => connection.addTrack(track, media));
-          client.connect();
+          joinCall(room);
+          sendCallSignal("call:invite", { room, mode });
         } else {
-          setStatus(`Local demo call ready: ${mode.toLowerCase()} mode is active for ${contactName}.`);
+          setStatus(token
+            ? "Call signaling unavailable: this chat has no Supabase UUID."
+            : "Sign in with Supabase before starting call signaling.");
         }
       } catch {
         if (!cancelled) setStatus("Microphone or camera permission was denied. You can still keep the panel open.");
@@ -103,17 +121,18 @@ export default function CallPanel({ mode, room, contactName, onEnd }: CallPanelP
 
     return () => {
       cancelled = true;
-      socket.current?.emit("call:hangup", { room });
-      socket.current?.emit("call:leave", { room });
-      socket.current?.disconnect();
+      if (UUID_PATTERN.test(room)) {
+        sendCallSignal("call:hangup", { room });
+        leaveCall(room);
+      }
       peer.current?.close();
       stream.current?.getTracks().forEach((track) => track.stop());
       stream.current = null;
     };
-  }, [contactName, mode, onEnd, room]);
+  }, [contactName, joinCall, leaveCall, mode, onEnd, room, sendCallSignal, token]);
 
   const endCall = () => {
-    socket.current?.emit("call:hangup", { room });
+    if (UUID_PATTERN.test(room)) sendCallSignal("call:hangup", { room });
     onEnd();
   };
 

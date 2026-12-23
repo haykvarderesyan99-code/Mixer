@@ -1,8 +1,9 @@
 import models from "../../config/database/index.js";
+import { NotificationService } from "../notification/notification.service.js";
 import deleteCommentValidator from "./validators/delete-comment.validator.js";
 import reactValidator from "./validators/react.validator.js";
 import { SAFE_USER } from "../../lib/attributes.js";
-import { isAuthenticated } from "../../middlewares/authentication.js";
+import { requireLinkedSupabaseUser } from "../../middlewares/identityAuthentication.js";
 import { CommentController } from "./comment.controller.js";
 import { CommentService } from "./comment.service.js";
 import { authService } from "../auth/auth.provider.js";
@@ -11,9 +12,10 @@ const commentService = new CommentService(
     models.User,
     models.Comment,
     models.CommentReaction,
-    SAFE_USER
+    SAFE_USER,
+    models.Post
 );
-const commentController = new CommentController(commentService, models.User);
+const commentController = new CommentController(commentService, models.User, SAFE_USER, new NotificationService(models.Notification, models.User, SAFE_USER));
 
 const loader = {};
 
@@ -27,7 +29,7 @@ loader.controllers = {
 };
 
 loader.middlewares = {
-    isAuthenticated: isAuthenticated.bind(null, loader.services.authService),
+    isAuthenticated: requireLinkedSupabaseUser,
 };
 
 loader.validators = {

@@ -42,11 +42,30 @@ jobs:
       - name: Frontend build
         run: cd frontend && npm run build
 
+      - name: Verify Vercel static output configuration
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { existsSync, readFileSync } from 'node:fs';
+
+          const config = JSON.parse(readFileSync('vercel.json', 'utf8'));
+          assert.equal(config.installCommand, 'npm ci && npm ci --prefix frontend');
+          assert.equal(config.buildCommand, 'npm run build');
+          assert.equal(config.outputDirectory, 'frontend/dist');
+          assert.ok(config.rewrites?.some(({ source, destination }) => (
+            source === '/(.*)' && destination === '/index.html'
+          )));
+          assert.ok(existsSync('frontend/dist/index.html'));
+          NODE
+
       - name: Dependency audit summary
         continue-on-error: true
         run: |
           npm audit --omit=dev --audit-level=low || true
-          npm audit --omit=dev --audit-level=low --prefix backend || true
+          npm audit --omit=dev --audit-level=low --prefix frontend || true
+
+      - name: Backend dependency security gate
+        run: npm audit --omit=dev --audit-level=low --prefix backend
 
   secret-scan:
     runs-on: ubuntu-latest

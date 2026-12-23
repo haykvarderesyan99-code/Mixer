@@ -1,15 +1,16 @@
 import models from "../../config/database/index.js";
+import { NotificationService } from "../notification/notification.service.js";
 import acceptRequestValidator from "./validators/accept-request.validator.js";
 import declineRequestValidator from "./validators/decline-request.validator.js";
 import followValidator from "./validators/follow.validator.js";
 import { FollowController } from "./follow.controller.js";
 import { FollowService } from "./follow.service.js";
 import { SAFE_USER } from "../../lib/attributes.js";
-import { isAuthenticated } from "../../middlewares/authentication.js";
+import { requireLinkedSupabaseUser } from "../../middlewares/identityAuthentication.js";
 import { authService } from "../auth/auth.provider.js";
 
-const followService = new FollowService(models.User, models.Follow, SAFE_USER);
-const followController = new FollowController(followService);
+const followService = new FollowService(models.User, models.Follow, SAFE_USER, models.Block);
+const followController = new FollowController(followService, new NotificationService(models.Notification, models.User, SAFE_USER));
 
 const loader = {};
 
@@ -30,7 +31,7 @@ loader.validators = {
 };
 
 loader.middlewares = {
-    isAuthenticated: isAuthenticated.bind(null, loader.services.authService),
+    isAuthenticated: requireLinkedSupabaseUser,
 };
 
 export default loader;

@@ -43,6 +43,55 @@ body::selection {
   min-height: 100vh;
 }
 
+.mixer-brand-mark {
+  animation: mixer-brand-enter 450ms ease-out both;
+}
+
+.mixer-brand-letter {
+  animation: mixer-brand-float 2.4s ease-in-out infinite;
+}
+
+.mixer-brand-indicator {
+  animation: mixer-brand-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes mixer-brand-enter {
+  from {
+    transform: scale(0.94) rotate(-4deg);
+  }
+  to {
+    transform: scale(1) rotate(0);
+  }
+}
+
+@keyframes mixer-brand-float {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-3px) scale(1.04);
+  }
+}
+
+@keyframes mixer-brand-pulse {
+  0%,
+  100% {
+    opacity: 0.6;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mixer-brand-mark,
+  .mixer-brand-letter,
+  .mixer-brand-indicator {
+    animation: none;
+  }
+}
+
 img {
   display: block;
   max-width: 100%;

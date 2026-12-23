@@ -132,10 +132,6 @@ paths:
     # ---------- AUTH ----------
     /auth/user:
         $ref: ../src/auth/auth.docs.yaml#/paths/~1auth~1user
-    /auth/signup:
-        $ref: ../src/auth/auth.docs.yaml#/paths/~1auth~1signup
-    /auth/signin:
-        $ref: ../src/auth/auth.docs.yaml#/paths/~1auth~1signin
 
     # ---------- ACCOUNT ----------
     /account/privacy:

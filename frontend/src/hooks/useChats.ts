@@ -1,133 +1,113 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { supabase, supabaseConfigured } from "../lib/supabase";
-import type { Chat, ChatMember, Profile, Message } from "../types/database";
+import type { Chat, ChatMember, Profile } from "../types/database";
 
 export type EnrichedChat = {
   chat: Chat;
   member: ChatMember;
   profile: Profile | null;
-  latest: Message | null;
-  unreadCount: number;
 };
 
 export function useChats(userId: string | undefined) {
   const [chats, setChats] = useState<EnrichedChat[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const requestVersion = useRef(0);
 
   const fetchChats = useCallback(async () => {
-    if (!userId || !supabaseConfigured) return;
+    const version = ++requestVersion.current;
+    if (!userId || !supabaseConfigured) {
+      setChats([]);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     setError(null);
 
     try {
-      // 1. Get all chat memberships for this user
-      const { data: memberRows, error: mErr } = await supabase
+      const { data: memberRows, error: memberError } = await supabase
         .from("chat_members")
         .select("chat_id, user_id, joined_at, last_read_at")
         .eq("user_id", userId);
 
-      if (mErr) throw mErr;
+      if (memberError) throw memberError;
       if (!memberRows?.length) {
-        setChats([]);
+        if (version === requestVersion.current) setChats([]);
         return;
       }
 
-      const chatIds = memberRows.map((m) => m.chat_id as string);
-
-      // 2. Parallel fetches
-      const [chatsRes, allMembersRes, messagesRes] = await Promise.all([
-        supabase.from("chats").select("id, created_by, created_at").in("id", chatIds),
-        supabase.from("chat_members").select("chat_id, user_id, joined_at").in("chat_id", chatIds),
+      const chatIds = memberRows.map((member) => member.chat_id);
+      const [chatsResult, membersResult] = await Promise.all([
         supabase
-          .from("messages")
-          .select(
-            "id, chat_id, sender_id, content, created_at, updated_at, deleted_at, reply_to_id, attachment_url, attachment_type"
-          )
-          .in("chat_id", chatIds)
-          .is("deleted_at", null)
-          .order("created_at", { ascending: false }),
+          .from("chats")
+          .select("id, created_by, created_at, direct_participant_low, direct_participant_high")
+          .in("id", chatIds),
+        supabase
+          .from("chat_members")
+          .select("chat_id, user_id, joined_at, last_read_at")
+          .in("chat_id", chatIds),
       ]);
 
-      if (chatsRes.error) throw chatsRes.error;
-      if (allMembersRes.error) throw allMembersRes.error;
-      if (messagesRes.error) throw messagesRes.error;
+      if (chatsResult.error) throw chatsResult.error;
+      if (membersResult.error) throw membersResult.error;
 
-      const allChats = chatsRes.data as Chat[];
-      const allMembers = allMembersRes.data as ChatMember[];
-      const allMessages = allMembersRes.data ? (messagesRes.data as Message[]) : [];
-
-      // 3. Get profiles of all members (excluding current user)
+      const allMembers = membersResult.data as ChatMember[];
       const otherUserIds = [...new Set(
         allMembers
-          .filter((m) => m.user_id !== userId)
-          .map((m) => m.user_id as string)
+          .filter((member) => member.user_id !== userId)
+          .map((member) => member.user_id),
       )];
-
-      const profilesRes = otherUserIds.length
+      const profilesResult = otherUserIds.length
         ? await supabase
             .from("profiles")
-            .select("id, username, display_name, avatar_url, bio, created_at")
+            .select("id, username, display_name, avatar_url, bio, created_at, is_private")
             .in("id", otherUserIds)
         : { data: [], error: null };
 
-      if (profilesRes.error) throw profilesRes.error;
+      if (profilesResult.error) throw profilesResult.error;
 
-      const profileMap = new Map((profilesRes.data as Profile[]).map((p) => [p.id, p]));
-      const latestByChat = new Map<string, Message>();
-      allMessages.forEach((msg) => {
-        if (!latestByChat.has(msg.chat_id)) latestByChat.set(msg.chat_id, msg);
-      });
+      const profileById = new Map(
+        (profilesResult.data as Profile[]).map((profile) => [profile.id, profile]),
+      );
+      const chatById = new Map(
+        (chatsResult.data as Chat[]).map((chat) => [chat.id, chat]),
+      );
 
-      const enriched: EnrichedChat[] = memberRows
-        .map((myMembership) => {
-          const chat = allChats.find((c) => c.id === myMembership.chat_id);
+      const enriched = memberRows
+        .map((member) => {
+          const chat = chatById.get(member.chat_id);
           if (!chat) return null;
-
           const otherMember = allMembers.find(
-            (m) => m.chat_id === myMembership.chat_id && m.user_id !== userId
+            (candidate) => candidate.chat_id === member.chat_id && candidate.user_id !== userId,
           );
-          const profile = otherMember ? (profileMap.get(otherMember.user_id as string) ?? null) : null;
-          const latest = latestByChat.get(chat.id) ?? null;
-
-          // Count unread: messages after last_read_at
-          const lastReadAt = (myMembership as { chat_id: string; user_id: string; joined_at: string; last_read_at?: string | null }).last_read_at;
-          const unreadCount = lastReadAt
-            ? allMessages.filter(
-                (m) =>
-                  m.chat_id === chat.id &&
-                  m.sender_id !== userId &&
-                  m.created_at > lastReadAt
-              ).length
-            : 0;
-
-          return { chat, member: myMembership as ChatMember, profile, latest, unreadCount };
+          return {
+            chat,
+            member: member as ChatMember,
+            profile: otherMember ? profileById.get(otherMember.user_id) ?? null : null,
+          };
         })
-        .filter((c): c is EnrichedChat => Boolean(c))
-        .sort((a, b) => {
-          const aTime = a.latest?.created_at ?? a.chat.created_at;
-          const bTime = b.latest?.created_at ?? b.chat.created_at;
-          return bTime.localeCompare(aTime);
-        });
+        .filter((chat): chat is EnrichedChat => chat !== null)
+        .sort((left, right) => right.chat.created_at.localeCompare(left.chat.created_at));
 
-      setChats(enriched);
+      if (version === requestVersion.current) setChats(enriched);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load chats");
+      if (version === requestVersion.current) {
+        setError(err instanceof Error ? err.message : "Failed to load conversations");
+        setChats([]);
+      }
     } finally {
-      setLoading(false);
+      if (version === requestVersion.current) setLoading(false);
     }
   }, [userId]);
 
   useEffect(() => {
-    let mounted = true;
-    void Promise.resolve().then(() => {
-      if (mounted) void fetchChats();
-    });
+    void Promise.resolve().then(fetchChats);
     return () => {
-      mounted = false;
+      requestVersion.current += 1;
     };
   }, [fetchChats]);
 
   return { chats, loading, error, refetch: fetchChats };
 }
-

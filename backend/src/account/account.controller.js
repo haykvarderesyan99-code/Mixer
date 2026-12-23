@@ -20,6 +20,11 @@ export class AccountController {
         }
 
         const currentUserId = req.user?.id;
+        // Blocking is enforced server-side: a blocked pair cannot view each
+        // other's profile (404 to avoid confirming existence).
+        if (currentUserId && (await this.service.isBlockedEitherWay(currentUserId, user.id))) {
+            return res.status(404).send({ message: "User not found" });
+        }
         const relationship = await this.service.getRelationshipStatus(
             currentUserId,
             user.id
@@ -58,14 +63,12 @@ export class AccountController {
             .send({ isAccountPrivate: user.isAccountPrivate });
     }
 
-    async changeUserEmail(req, res) {
-        return res.status(200).send({ message: "Email changed successfully!" });
+    async changeUserEmail(_req, res) {
+        return res.status(501).send({ message: "Email changes are not implemented." });
     }
 
-    async changeUserPassword(req, res) {
-        return res
-            .status(200)
-            .send({ message: "Your password has been changed successfully" });
+    async changeUserPassword(_req, res) {
+        return res.status(501).send({ message: "Password changes are not implemented." });
     }
 
     async handleAvatarUpload(req, res) {
@@ -94,6 +97,6 @@ export class AccountController {
     }
 
     async deleteAccount(req, res) {
-        return res.status(200).send({ message: "Account deleted" });
+        return res.status(501).send({ message: "Account deletion is not implemented." });
     }
 }

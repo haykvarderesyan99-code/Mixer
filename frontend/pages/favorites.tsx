@@ -1,37 +1,65 @@
 import PostCard from "../src/components/PostCard";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { getSavedPosts, unsavePost, type SavedPost } from "../src/api";
+import { useAuth } from "../src/lib/auth-context";
 
-type PostComment = { id: string; user: string; text: string };
-
-type Post = {
-  id: string;
-  author: string;
-  handle: string;
-  content: string;
-  timestamp: string;
-  likes: number;
-  comments: PostComment[];
-  saved: boolean;
-};
-
-const initialSaved: Post[] = [
-  {
-    id: "saved-1",
-    author: "Echo Labs",
-    handle: "@echolabs",
-    content: "Mixer makes posting, sharing, and designing stories feel fast, premium, and highly engaging.",
-    timestamp: "Yesterday",
-    likes: 240,
-    comments: [{ id: "sc1", user: "Nova", text: "This is a great layout!" }],
-    saved: true,
-  },
-];
+function formatDate(value?: string): string {
+  if (!value) return "";
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString();
+}
 
 export default function FavoritesPage() {
-  const [savedPosts, setSavedPosts] = useState<Post[]>(initialSaved);
+  const { legacyUserId } = useAuth();
+  const [posts, setPosts] = useState<SavedPost[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState<Record<number, boolean>>({});
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
 
-  const toggleSave = (id: string) => {
-    setSavedPosts((prev) => prev.map((post) => (post.id === id ? { ...post, saved: !post.saved } : post)));
+  const load = useCallback(async (offset: number, append: boolean) => {
+    if (legacyUserId === null) return;
+    if (!append) setLoading(true);
+    setError(null);
+    try {
+      const page = await getSavedPosts(20, offset);
+      if (!alive.current) return;
+      setPosts((prev) => (append ? [...prev, ...page.posts] : page.posts));
+      setTotal(page.total);
+    } catch {
+      if (alive.current) setError("Could not load saved posts.");
+    } finally {
+      if (alive.current) setLoading(false);
+    }
+  }, [legacyUserId]);
+
+  useEffect(() => {
+    if (legacyUserId === null) return;
+    let cancelled = false;
+    void (async () => {
+      await Promise.resolve();
+      if (!cancelled) void load(0, false);
+    })();
+    return () => { cancelled = true; };
+  }, [legacyUserId, load]);
+
+  const handleUnsave = async (id: string) => {
+    const postId = Number(id);
+    if (pending[postId]) return;
+    setError(null);
+    setPending((prev) => ({ ...prev, [postId]: true }));
+    try {
+      await unsavePost(postId);
+      if (!alive.current) return;
+      setPosts((prev) => prev.filter((p) => p.id !== postId));
+      setTotal((prev) => Math.max(0, prev - 1));
+    } catch {
+      if (alive.current) setError("Could not remove the saved post. Please try again.");
+    } finally {
+      if (alive.current) setPending((prev) => ({ ...prev, [postId]: false }));
+    }
   };
 
   return (
@@ -39,23 +67,63 @@ export default function FavoritesPage() {
       <section className="rounded-[32px] border border-white/10 bg-slate-950/80 p-6 shadow-2xl shadow-black/20">
         <div>
           <p className="text-sm uppercase tracking-[0.3em] text-pink-400">Saved feed</p>
-          <h1 className="mt-2 text-3xl font-semibold text-white">Your favorite posts</h1>
-          <p className="mt-3 text-sm text-slate-400">Keep a curated collection of top stories, community posts, and AI-crafted updates.</p>
+          <h1 className="mt-2 text-3xl font-semibold text-white">Your saved posts</h1>
+          <p className="mt-3 text-sm text-slate-400">Posts you have saved, persisted to your account.</p>
         </div>
       </section>
 
+      {legacyUserId === null && (
+        <div className="rounded-[24px] border border-slate-800 bg-slate-900/70 p-6 text-sm text-slate-400">
+          Sign in to see your saved posts.
+        </div>
+      )}
+
+      {legacyUserId !== null && loading && posts.length === 0 && (
+        <div className="rounded-[24px] border border-slate-800 bg-slate-900/70 p-6 text-sm text-slate-400">Loading saved posts…</div>
+      )}
+
+      {error && (
+        <div role="alert" className="rounded-[24px] border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-300">
+          {error}
+          <button type="button" onClick={() => void load(0, false)} className="ml-3 underline">Retry</button>
+        </div>
+      )}
+
+      {legacyUserId !== null && !loading && !error && posts.length === 0 && (
+        <div className="rounded-[24px] border border-slate-800 bg-slate-900/70 p-6 text-sm text-slate-400">
+          No saved posts yet. Save posts from your feed to see them here.
+        </div>
+      )}
+
       <div className="space-y-5">
-        {savedPosts.map((post) => (
+        {posts.map((post) => (
           <PostCard
             key={post.id}
-            {...post}
-            avatar={undefined}
+            id={String(post.id)}
+            author={post.author?.username ?? "Mixer user"}
+            handle={`@${post.author?.username ?? "user"}`}
+            avatar={post.author?.avatar ?? undefined}
+            content={[post.title, post.description].filter(Boolean).join(" — ")}
+            timestamp={formatDate(post.savedAt ?? post.createdAt)}
+            likes={0}
+            comments={[]}
+            saved
             onLike={() => null}
-            onSave={toggleSave}
+            onSave={(id) => void handleUnsave(id)}
             onShare={() => null}
           />
         ))}
       </div>
+
+      {posts.length < total && (
+        <button
+          type="button"
+          onClick={() => void load(posts.length, true)}
+          className="w-full rounded-full border border-slate-700 px-4 py-3 text-sm font-semibold text-slate-200"
+        >
+          Load more saved posts
+        </button>
+      )}
     </div>
   );
 }

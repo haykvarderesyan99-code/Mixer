@@ -91,10 +91,12 @@ PORT=4002
 JWT_SECRET=<long-random-secret>
 CLIENT_ORIGIN=http://localhost:5173
 DB_NAME=database.sqlite
-EMAIL_HOST=         # optional SMTP
-EMAIL_PORT=         # optional
-EMAIL_USER=         # optional
-EMAIL_PASS=         # optional
+SUPABASE_URL=<server-side-project-url>
+SUPABASE_JWT_SECRET=<only-if-Supabase-uses-HS256>
+DEEPSEEK_API_KEY=<optional-provider-key>
+GMAIL_HOST=         # optional legacy SMTP
+GMAIL_USER=         # optional legacy SMTP
+GMAIL_PASS=         # optional legacy SMTP
 ```
 
 ### Frontend (`frontend/.env.local`)
@@ -124,6 +126,9 @@ cd frontend && npx tsc --noEmit
 
 # Lint frontend:
 cd frontend && npm run lint
+
+# Backend unit and syntax tests:
+npm --prefix backend test
 ```
 
 ## Coding Standards
@@ -138,13 +143,17 @@ cd frontend && npm run lint
 ## Testing
 
 ```bash
+# Backend unit tests and syntax checks:
+npm --prefix backend test
+
 # Run frontend build check:
 cd frontend && npm run build
 
 # Run lint:
 cd frontend && npm run lint
 
-# Backend has no test runner yet — add vitest or jest when writing tests
+# PostgreSQL/RLS tests are in supabase/tests and require a configured disposable
+# Supabase/PostgreSQL test environment; do not treat source-only tests as RLS proof.
 ```
 
 ## Git Commit Convention
@@ -177,4 +186,16 @@ Supabase       → profiles, chats, messages, storage
 3. **Socket.IO is on backend**: used for real-time DM delivery and WebRTC call signaling
 4. **Supabase auth is primary**: login/signup goes through Supabase, JWT from backend is secondary
 5. **Tailwind v4**: uses `@tailwindcss/vite` plugin — no `tailwind.config.js` needed
+
+## Permanent Security and Operations Workstream
+
+- Add security operations, DevSecOps, authorized testing, observability, monitoring, incident response, disaster recovery, and infrastructure/SRE work to project plans.
+- Inspect real configuration before changing infrastructure.
+- Never log passwords, bearer tokens, API keys, or sensitive conversation content.
+- AI may analyze and recommend; it may not execute destructive production remediation.
+- High-impact infrastructure, credential, migration, and deployment actions require human approval.
+- Penetration testing is restricted to local, staging, or explicitly authorized assets.
+- CI must remain source-verifiable and must not require paid infrastructure or expose secrets.
+- Preserve separation among AI investigation, approval, and remediation.
+- Maintain `docs/SECURITY_OPERATIONS.md`, `docs/PENETRATION_TESTING.md`, `docs/DEVSECOPS.md`, `docs/MONITORING.md`, `docs/OBSERVABILITY.md`, `docs/INFRASTRUCTURE.md`, `docs/INCIDENT_RESPONSE.md`, and `docs/DISASTER_RECOVERY.md`.
 

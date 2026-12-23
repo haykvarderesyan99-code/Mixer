@@ -5,6 +5,7 @@ export type Profile = {
   avatar_url: string | null;
   bio: string | null;
   created_at: string;
+  is_private: boolean;
 };
 
 export type Chat = {
@@ -71,7 +72,7 @@ export type AIUsage = {
 export type Database = {
   public: {
     Tables: {
-      profiles: { Row: Profile; Insert: Omit<Profile, "created_at"> & { created_at?: string }; Update: Partial<Omit<Profile, "id" | "created_at">>; Relationships: [] };
+      profiles: { Row: Profile; Insert: Omit<Profile, "created_at" | "is_private"> & { created_at?: string; is_private?: boolean }; Update: Partial<Omit<Profile, "id" | "created_at">>; Relationships: [] };
       chats: { Row: Chat; Insert: Pick<Chat, "created_by"> & Partial<Pick<Chat, "id" | "created_at" | "direct_participant_low" | "direct_participant_high">>; Update: Partial<Omit<Chat, "id" | "created_at">>; Relationships: [] };
       chat_members: { Row: ChatMember; Insert: Omit<ChatMember, "joined_at"> & { joined_at?: string }; Update: Partial<Omit<ChatMember, "chat_id" | "user_id">>; Relationships: [] };
       messages: { Row: Message; Insert: { chat_id: string; sender_id: string; content: string; reply_to_id?: string | null; attachment_url?: string | null; attachment_type?: string | null; id?: string; created_at?: string; updated_at?: string; deleted_at?: string | null }; Update: Partial<Omit<Message, "id" | "chat_id" | "sender_id" | "created_at">>; Relationships: [] };

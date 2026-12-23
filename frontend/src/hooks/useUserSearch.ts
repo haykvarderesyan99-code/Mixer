@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useRef } from "react";
 import { supabase, supabaseConfigured } from "../lib/supabase";
 import type { Profile } from "../types/database";
 
@@ -10,6 +10,7 @@ type SearchState = {
 };
 
 export function useUserSearch() {
+  const searchVersion = useRef(0);
   const [state, setState] = useState<SearchState>({
     results: [],
     loading: false,
@@ -19,6 +20,7 @@ export function useUserSearch() {
 
   const search = useCallback(async (q: string) => {
     const query = q.trim();
+    const version = ++searchVersion.current;
     setState((prev) => ({ ...prev, query }));
 
     if (!query || query.length < 2) {
@@ -34,20 +36,34 @@ export function useUserSearch() {
     setState((prev) => ({ ...prev, loading: true, error: null }));
 
     try {
-      const { data, error: qErr } = await supabase
-        .from("profiles")
-        .select("id, username, display_name, avatar_url, bio, created_at")
-        .or(`username.ilike.%${query}%,display_name.ilike.%${query}%`)
-        .limit(20);
+      const pattern = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
+      const [usernameResult, displayNameResult] = await Promise.all([
+        supabase
+          .from("profiles")
+          .select("id, username, display_name, avatar_url, bio, created_at, is_private")
+          .ilike("username", pattern)
+          .limit(20),
+        supabase
+          .from("profiles")
+          .select("id, username, display_name, avatar_url, bio, created_at, is_private")
+          .ilike("display_name", pattern)
+          .limit(20),
+      ]);
 
-      if (qErr) throw qErr;
+      if (usernameResult.error) throw usernameResult.error;
+      if (displayNameResult.error) throw displayNameResult.error;
+      const profilesById = new Map(
+        [...usernameResult.data, ...displayNameResult.data].map((profile) => [profile.id, profile]),
+      );
 
+      if (version !== searchVersion.current) return;
       setState((prev) => ({
         ...prev,
-        results: (data as Profile[]) ?? [],
+        results: [...profilesById.values()] as Profile[],
         loading: false,
       }));
     } catch (err) {
+      if (version !== searchVersion.current) return;
       setState((prev) => ({
         ...prev,
         results: [],
@@ -58,6 +74,7 @@ export function useUserSearch() {
   }, []);
 
   const clear = useCallback(() => {
+    searchVersion.current += 1;
     setState({ results: [], loading: false, error: null, query: "" });
   }, []);
 

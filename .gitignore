@@ -3,6 +3,10 @@
 **/.env*
 *.local
 
+# Personal/local recovery analysis and media archives
+.local-analysis/
+**/.local-analysis/
+
 # Dependencies and build output
 node_modules/
 **/node_modules/

@@ -21,4 +21,8 @@ followRouter.patch(
     declineRequestValidator,
     followController.declineRequest
 );
+followRouter.get("/followers/:id", followController.getFollowers);
+followRouter.get("/following/:id", followController.getFollowing);
+followRouter.get("/status/:id", followController.getStatus);
 followRouter.post("/:id", followValidator, followController.follow);
+followRouter.delete("/:id", followController.unfollow);

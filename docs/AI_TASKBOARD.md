@@ -1,5 +1,157 @@
 # Mixer AI Taskboard
 
+## Phase 4 — Persistent notifications (2026-12-21)
+
+| Workstream / Gate | Status | Evidence | Blockers / notes |
+|---|---|---|---|
+| **NOTIF-BACKEND** Persistent notifications | **TESTED AND PASSING** | `src/notification/notification.model.js` (userId, actorId, type enum, entityType/Id, text, readAt + indexes); `NotificationService` (self-notify guard, dedupe unread `(userId,actorId,type,entityType,entityId)`, recipient-scoped list/read, unreadCount, markRead, markAllRead, delete); `NotificationController`; routes `GET /notifications`, `GET /unread`, `PATCH /read-all`, `PATCH /:id/read`, `DELETE /:id` under `requireLinkedSupabaseUser`; mounted `/notifications`; model registered; additive migration `migrations/run-notifications-migration.js` (isolated only). `test/notifications.test.js` pass (self-notify skipped, dedupe, pagination/total, cross-user 404, mark read, mark all, invalid id 400, unauth 401). | Live realtime notification push not wired (REST + refresh). |
+| **NOTIF-EVENTS** Event creation | **IMPLEMENTED; BEST-EFFORT** | Like (`post.controller.like`), comment (`comment.controller.addComment`), follow (`follow.controller.follow`) create notifications for the target when not self; wrapped so notification failure never breaks the primary action. Supports like/comment/follow; follow_request/accepted/mention/message/call types exist in enum but not all emitters wired yet. | — |
+| **NOTIF-FRONTEND** Notification center | **IMPLEMENTED; BUILD VERIFIED** | `api.ts` `getNotifications/getUnreadNotificationCount/markNotificationRead/markAllNotificationsRead/deleteNotification`; new `PersistentNotifications.tsx` (loading/empty/error/unauth, unread count, mark read, mark all, delete); replaced hardcoded demo notifications in `App.tsx`. tsc/lint/build pass. | No frontend test runner; unread badge polling not added. |
+| **Earlier phases** | **PRESERVED; TESTED** | AI providers (7 tests), saved posts, blocking, socket typing/presence, feed/likes/follow/comment | — |
+
+**Verification (exit codes):** `MIXER_SOCKET_TRANSPORT_TEST=1 npm --prefix backend test` exit 0 -> **90 pass, 0 fail, 0 skipped**; `node --test test/notifications.test.js` pass; `npm run lint` exit 0; `npm run build` exit 0; SQLite 11 users, integrity ok. Tree: 90 modified, 77 untracked, 14 deleted, 0 staged; HEAD `7108c85`; no commit/push/deploy.
+
+**Changed:** new `backend/src/notification/{notification.model,notification.service,notification.controller,notification.provider,notification.router}.js`, `backend/migrations/run-notifications-migration.js`, `backend/test/notifications.test.js`, `frontend/src/components/PersistentNotifications.tsx`; modified `backend/config/database/index.js`, `backend/config/routes.js`, `backend/src/post/{post.controller,post.provider}.js`, `backend/src/comment/{comment.controller,comment.provider}.js`, `backend/src/follow/{follow.controller,follow.provider}.js`, `frontend/src/api.ts`, `frontend/src/App.tsx`, docs.
+
+**Next:** remaining infra in order — messaging unread counts + reconnect sync + DM blocking; media/R2; calls/CallPanel; AI streaming + persistent conversations; account deletion/recovery; live AI keys + remote RLS (blocked). Overall: **PARTIALLY DELIVERED**.
+
+## Phase 3 — AI infrastructure + realtime UI wiring (2026-12-21)
+
+| Workstream / Gate | Status | Evidence | Blockers / notes |
+|---|---|---|---|
+| **AI-PROVIDERS** Centralized multi-provider architecture | **TESTED AND PASSING (adapters) / LIVE PROVIDERS BLOCKED** | New `src/ai/providers.js` registry (DeepSeek, Anthropic, OpenAI, Groq, Gemini) with models, context budgets, auth headers, `listConfiguredModels` (no secrets); rewritten `AIService` with provider/model validation, OpenAI-compatible + Anthropic request formats, per-model context budgeting (`budgetHistory`), normalized errors (413→429 context_too_large, 429 rate_limited, timeout/network), timeout, fallback to another configured provider; `/ai/models` endpoint; `ai.validation.js` preserves ignore-untrusted-model contract (honors only explicit provider+model pair). `test/aiProviders.test.js` (7 pass). | **No AI provider API keys exist locally** (checked env names only) → real provider requests BLOCKED; live connectivity unverified. Groq context/TPM failure addressed via per-model input budget + 413 handling. |
+| **AI-UI** Real AI workspace | **IMPLEMENTED; BUILD VERIFIED** | `AIAssistantPanel.tsx` rewritten: loads `/ai/models`, shows configured/unavailable status (honest when none), model selector (provider+model), modes chat/caption/rewrite/summarize + tone, conversation history, Stop (AbortController), Regenerate, Copy, Retry on error, error/empty/loading states. tsc/lint/build pass. | No frontend test runner; streaming not implemented (non-streaming replies). |
+| **RT-UI** Typing/presence/read receipts in chat UI | **IMPLEMENTED; BUILD VERIFIED** | `useSocket.ts` extended with `onTyping/onRead/onPresence` + `sendTyping/sendRead/subscribePresence`; `PersistentChatWorkspace.tsx` joins chat + subscribes presence, emits typing (debounced) and read receipts, renders typing indicator, presence line, read time. tsc/lint/build pass. | Unread counts not yet implemented; reconnect sync partial. |
+| **AI-SECRETS** | **TESTED (unit)** | `listConfiguredModels` and error messages verified not to include key values; keys server-side only. | Never logged/printed; no keys found in repo. |
+| **Previous 3B (saved posts, blocking, socket typing/presence)** | **PRESERVED; TESTED AND PASSING** | `savedPosts.test.js`, `blocking.test.js`, `socketTypingPresence.test.js`, `aiProviders.test.js` all pass. | — |
+
+**Verification (exit codes):** `MIXER_SOCKET_TRANSPORT_TEST=1 npm --prefix backend test` exit 0 -> **89 pass, 0 fail, 0 skipped**; `node --test test/aiProviders.test.js` exit 0 (7 pass); `npm run lint` exit 0; `npm run build` exit 0; backend/frontend `npm audit` 0 vulnerabilities; `git diff --check` exit 0. SQLite read-only: **11 users / 11 unmapped**, integrity ok, no temp DBs. Tree: 90 modified, 74 untracked, 14 deleted, 0 staged; HEAD `7108c85`; no commit/push/deploy.
+
+**Changed:** `backend/src/ai/providers.js` (new), `backend/src/ai/ai.service.js` (rewritten), `ai.controller.js`, `ai.router.js`, `ai.validation.js`, `backend/test/aiProviders.test.js` (new), `frontend/src/components/AIAssistantPanel.tsx` (rewritten), `frontend/src/hooks/useSocket.ts`, `frontend/src/components/PersistentChatWorkspace.tsx`, docs.
+
+**Copilot review:** NOT PERFORMED this session; diff ready for independent review.
+
+**Next:** add AI provider keys server-side and verify live requests; streaming + conversation persistence for AI; unread counts + reconnect sync for messaging; calls/CallPanel; notifications; media/R2. Overall: **PARTIALLY DELIVERED**.
+
+## Phase 3B — Saved posts, blocking, messaging realtime (2026-12-21)
+
+| Workstream / Gate | Status | Evidence | Blockers / notes |
+|---|---|---|---|
+| **3B-SAVED** Persistent saved posts | **TESTED AND PASSING (backend) + IMPLEMENTED (frontend)** | New `SavedPost` model (unique `(userId,postId)` + index); `PostService` save/unsave/findSavedPosts + `canViewerAccessPost` visibility (own/public/approved private), fail-closed; routes `GET /posts/saved`, `POST/DELETE /posts/:postId/save`; additive idempotent migration `migrations/run-saved-posts-migration.js` (NOT run on production DB); `test/savedPosts.test.js` pass (auth 401, idempotent dup, 400/404, private 403, approved-follower allowed, pagination, ownership isolation, cascade on delete, follow-removal revokes). Frontend: `api.ts` `savePost/unsavePost/getSavedPosts`; `pages/favorites.tsx` wired to real API (loading/empty/error/unauth/unsave). | No frontend test runner; verified via tsc/lint/build. |
+| **3B-BLOCKING** Blocking/unblocking | **TESTED AND PASSING (backend) + IMPLEMENTED (frontend)** | New `Block` model (unique `(blockerId,blockedId)`); `BlockService`/`BlockController`/`block.router.js` mounted at `/blocks` (`GET /`, `POST/:id`, `DELETE/:id`); self-block 400, missing target 404, invalid id 400, idempotent; blocking removes follow relationships both directions; `isBlockedEitherWay` enforced in follow validator (403), profile view (404), feed author exclusion (`getBlockedUserIds`), saved-post visibility; unblock idempotent and does NOT recreate follows. Migration `migrations/run-blocks-migration.js` (not applied to prod). `test/blocking.test.js` pass. Frontend `settings.tsx` blocked-users mock replaced by real `getBlockedUsers`/`unblockUser` API (loading/empty/error/disabled states). | DM message blocking restriction not yet enforced in chat gateway. |
+| **3C-REALTIME** Typing, read receipts, presence | **TESTED AND PASSING (local socket test)** | `lib/socketHandlers.js`: `dm:typing`, `dm:read`, `presence:subscribe`/`presence:update` — all membership-authorized via `isSocketAuthorizedForRoom`, identity from server-derived `socket.data.resolvedUserId` (spoofed ids ignored), recipients pruned to authorized room members, offline on disconnect. `test/socketTypingPresence.test.js` pass (outsider cannot emit/receive, spoofed userId ignored). | Frontend UI not yet wired; unread counts not implemented. |
+| **3B-INDEX-JS** | **FIXED; TESTED AND PASSING (prior session)** | `index.js` uses `createSocketAuthMiddleware()`, no JWT_SECRET startup; `startupWithoutLegacySecret.test.js`. | — |
+
+**Verification (exit codes):** `MIXER_SOCKET_TRANSPORT_TEST=1 npm --prefix backend test` exit 0 -> **82 pass, 0 fail, 0 skipped**; `node --test test/savedPosts.test.js` 1 pass; `node --test test/blocking.test.js` 1 pass; `node --test test/socketTypingPresence.test.js` 1 pass; `npm run lint` exit 0; `npm run build` exit 0; backend/frontend audit 0 vulns; `git diff --check` exit 0. SQLite read-only: **11 users / 11 unmapped**, integrity ok, no SavedPosts/Blocks tables on production DB (migrations only tested on isolated DB), no temp leftovers.
+
+**Also fixed (untracked truncation):** `frontend/src/components/AccountLinkPanel.tsx` was found truncated (head missing) on disk with no git version; reconstructed its header/state/handlers from its Phase 2B design preserving the existing JSX body; tsc/lint/build pass.
+
+**Changed:** new `backend/src/post/saved-post.model.js`, `backend/src/follow/block.model.js`, `block.service.js`, `block.controller.js`, `block.router.js`, `block.provider.js`, `backend/migrations/run-saved-posts-migration.js`, `backend/migrations/run-blocks-migration.js`, `backend/test/savedPosts.test.js`, `backend/test/blocking.test.js`, `backend/test/socketTypingPresence.test.js`; modified `backend/src/post/post.service.js`, `post.controller.js`, `post.router.js`, `post.provider.js`, `backend/src/follow/follow.service.js`, `follow.provider.js`, `validators/follow.validator.js`, `backend/src/account/account.service.js`, `account.provider.js`, `account.controller.js`, `config/database/index.js`, `config/routes.js`, `lib/socketHandlers.js`, `frontend/src/api.ts`, `frontend/pages/favorites.tsx`, `frontend/pages/settings.tsx`, `frontend/src/components/AccountLinkPanel.tsx`, docs. No DB writes/migrations on production; no commit/push/deploy.
+
+**Copilot review:** NOT PERFORMED this session; diff ready for independent review.
+
+**Next:** wire typing/presence/read-receipt UI in chat workspace; unread counts; DM blocking restrictions; notifications; CallPanel mount; media/R2; multi-provider AI. Overall status: **PARTIALLY DELIVERED**.
+
+## Phase 3B continuation 2 — socket auth startup fix + frontend likes (2026-12-20)
+
+| Workstream / Gate | Status | Evidence | Blockers / notes |
+|---|---|---|---|
+| **3B-INDEX-JS** Legacy JWT_SECRET startup + dead legacy socket branch | **FIXED; TESTED AND PASSING** | Reproduced: production start with `backend/.env` bypassed threw `JWT_SECRET must be configured`. Confirmed `verifySocketToken` only returns `authType:"supabase"`, so the manual `io.use` `else` legacy branch was unreachable dead code, and no source consumed `JWT_SECRET`. Removed the startup block + dead branch; `io.use(createSocketAuthMiddleware())`; dropped now-unused imports (`randomBytes`, `identityService`, `parseSupabaseChatId/UserId`, `verifySocketToken`). Regression test `test/startupWithoutLegacySecret.test.js` spawns the real server in an isolated cwd (no `.env`), `NODE_ENV=production`, temp DB name (deleted), asserts start + `GET /health` 200. | Existing Socket.IO unit + opt-in transport tests still pass (invalid tokens/unmapped rejected). |
+| **3B-LIKES-FE** Frontend likes integration | **IMPLEMENTED; BUILD VERIFIED** | `frontend/src/api.ts`: `getPostLikes`, `togglePostLike`, `ApiPostReaction`. `PersistentFeed.tsx`: per-post `{count, liked}` state loaded via `GET /posts/:id/likes` after each page (fails soft, no fake 0), Like/Unlike button (`aria-pressed`) with pending guard to prevent duplicate requests, server re-read to stay in sync, error surfaced via `role=alert` on failure; disabled when `legacyUserId` null. `tsc` + ESLint + Vite build pass. | No frontend test runner in project; verified via typecheck/lint/build only. |
+
+**Verification (exit codes):** `node --test test/socketAuth.test.js test/startupWithoutLegacySecret.test.js` exit 0 (12 pass); `node --test test/followRequestsAndLikes.test.js` exit 0 (3 pass); `MIXER_SOCKET_TRANSPORT_TEST=1 npm --prefix backend test` exit 0 (**79 pass, 0 fail, 0 skipped**); `npm run lint` exit 0; `npm run build` exit 0. Read-only SQLite: 11 users / 11 unmapped, integrity ok, no temp DB leftovers.
+
+**Changed this session:** `backend/index.js`, `backend/test/startupWithoutLegacySecret.test.js` (new), `frontend/src/api.ts`, `frontend/src/components/PersistentFeed.tsx`, docs. No DB writes, no migrations, no commit/push/deploy.
+
+**Copilot review:** not performed (no independent reviewer available); diff ready for review.
+
+**Next:** saved posts, blocking/unblocking, reactions beyond like, messaging read receipts/typing/presence, CallPanel mount, notifications, media/R2, multi-provider AI.
+
+## Phase 3B continuation — feed privacy semantics reconciled (2026-12-20)
+
+| Workstream / Gate | Status | Evidence | Blockers / notes |
+|---|---|---|---|
+| **3B-FEED-PRIVACY** Following feed private-account authorization | **TESTED AND PASSING** | `findFollowingAuthorIds` uses `approved: true` (approved follow is the authorization), resolves existing users only (missing -> fail closed), `getFeed?scope=following` returns 503 on lookup failure. `backend/test/feedPrivacy.test.js`: 3 HTTP-level tests pass (approved sees private, pending does not, own posts visible, removal revokes, lookup failure -> 503). | Dangling follow rows prevented by FK. |
+| **3B-REQUESTS** Follow request accept/decline | **TESTED AND PASSING** | `followRequestsAndLikes.test.js`: recipient-only 403, pending list, accept flips approved, re-accept 400, decline removes, missing 404. | - |
+| **3B-LIKES** Post likes/reactions | **TESTED AND PASSING (backend)** | `followRequestsAndLikes.test.js`: toggle create/remove no duplicates, 401 unauthenticated, per-user rows. | frontend toggle wiring |
+| **3B-COMMENT-DEL** Comment delete ownership | **TESTED AND PASSING** | `followRequestsAndLikes.test.js`: non-owner 403, owner 200 deleted, missing 404. | - |
+| **3B-INDEX-JS** `backend/index.js` duplicate socket auth | **FAILED (known defect)** | Current `index.js` retains legacy `JWT_SECRET` startup block + manual `io.use` legacy socket branch duplicating `createSocketAuthMiddleware`; startup without `JWT_SECRET` fails in non-production. | Owner-approved reconciliation needed; add failing regression test first. |
+| **3B-RLS** Remote Supabase RLS | **BLOCKED BY EXTERNAL DEPENDENCY** | No Supabase CLI/credentials in this shell. | Owner-controlled. |
+
+**Verification (exit codes captured):** `MIXER_SOCKET_TRANSPORT_TEST=1 npm --prefix backend test` exit 0 -> 78 pass, 0 fail, 0 skipped; `node --test test/feedPrivacy.test.js` exit 0 (3 pass); `npm run lint` exit 0; `npm run build` exit 0; backend/frontend audit exit 0 (0 vulns); `git diff --check` exit 0. SQLite read-only: 11 users / 11 unmapped preserved.
+
+**Shared docs:** `docs/MIXER_AGENT_HANDOFF.md`, `docs/MIXER_FEATURE_COMPLETION_MATRIX.md`, `docs/MIXER_PHASE_3B_CHECKPOINT.md`.
+
+**Next:** HTTP tests for follow accept/decline + private-profile response bodies; then likes persistence + comment delete ownership tests and frontend; reconcile `index.js` only after a failing regression test.
+
+## Phase 3B — Social graph, personalized feed, interactions (2026-12-20)
+
+| Workstream / Gate | Status | Evidence | Blockers / notes |
+|---|---|---|---|
+| **3B-SOCIAL-GRAPH** Followers/following/status/unfollow | **IMPLEMENTED; TESTED** | `follow.service.js`/`.controller.js`/`.router.js`; `test/socialGraph.test.js` passes on isolated real SQLite (approved vs pending, 401/400, unfollow idempotent, counts). | Accept/reject private follow-request endpoints still to complete. |
+| **3B-FEED** Personalized following feed + index | **IMPLEMENTED; TESTED** | `findFollowingAuthorIds`, `getFeed?scope=following`, `migrations/run-feed-index-migration.js` (+ test). Default `scope=all` unchanged. Index migration NOT applied to production DB. | — |
+| **3B-FRONTEND** Feed scope + real profile counts | **IMPLEMENTED; BUILD VERIFIED** | `api.ts` scope/social calls; `PersistentFeed.tsx` `All|Following` tabs; `profile.tsx` real follower counts. `npm run lint` + `npm run build` pass. | Authenticated browser not run. |
+| **3B-INTERACTIONS** Likes/reactions UI, saves, replies | **PARTIAL** | Reaction models/routes from earlier phases; product wiring pending. | Next work. |
+| **3B-MSG/CALLS/NOTIF/MEDIA/AI** | **PARTIAL / BLOCKED** | As per Phase 2D/3A; messaging realtime polish, CallPanel, notifications, R2, live AI incomplete. | Remote RLS BLOCKED. |
+
+**3B verification:** `MIXER_SOCKET_TRANSPORT_TEST=1 npm --prefix backend test` → 72/72 pass; `npm run lint` + `npm run build` pass; audits 0 vulnerabilities; `git diff --check` clean; SQLite 11 users preserved.
+
+**Next:** follow-request accept/reject + like/reaction toggle (tested), comment delete ownership, then messaging realtime and LiveKit CallPanel.
+
+## Phase 3A — Persistent social foundation (2026-12-20)
+
+| Workstream / Gate | Status | Evidence & Verified Findings | Blockers / Notes |
+|---|---|---|---|
+| **P0-PRIVACY** Profile privacy enforcement | **REVERIFIED FIXED** | Reverified against the current tree (not the Phase 2D report): `src/account/account.router.js` wires `filterPrivateAccountData` + `readLimiter` on `GET /account/:username`; `lib/attributes.js` SAFE_USER excludes `isAccountPrivate`; `test/privacy.test.js` passes owner/public/private/filter cases. The Phase 2D "unfixed defect" claim did not reproduce — the fix is present and tested. | No remaining action; superseded Phase 2D finding. |
+| **P1-FEED** Paginated persistent feed | **IMPLEMENTED; TESTED** | Added `PostService.findPosts/countPosts`, `PostController.getFeed`, and mounted `GET /posts` in `post.router.js`. `test/feed.test.js` verifies empty feed, 3-post pagination with ordering, clamped invalid pagination, and author inclusion. | Feed currently returns all posts; author-scoped/private-feed filtering is a future decision. |
+| **P1-COMMENTLIST** Comment list defect | **FIXED; TESTED** | `CommentController.getAllComments` previously called nonexistent `findAllComments` (would 500 on every `GET /posts/:postId/comments`). Now validates postId and calls `findPostComments`. `test/feed.test.js` covers list + bad-id 400. | — |
+| **P1-SINGLE** Post create/single retrieve | **IMPLEMENTED; TESTED** | `POST /posts` persists and `GET /posts/:postId` retrieves via `getPostInfo`; ownership enforced on edit/delete by `req.post` validator. Covered in `test/feed.test.js`. | — |
+| **P2-FRONTEND** Feed UI integration | **NOT STARTED** | Backend contracts exist; frontend `App.tsx` still demo/local. Next task. | — |
+
+### Phase 3A files changed
+- Modified: `backend/src/post/post.service.js`, `backend/src/post/post.controller.js`, `backend/src/post/post.router.js`, `backend/src/comment/comment.controller.js`, `docs/AI_TASKBOARD.md`
+- New: `backend/test/feed.test.js`
+
+**Next:** connect the frontend feed to `GET /posts` (Task D), then run full verification and write `docs/MIXER_PHASE_3A_CHECKPOINT.md`.
+
+
+
+## Phase 3A — Persistent social foundation (2026-12-20)
+
+| Workstream / Gate | Status | Evidence & verified findings | Blockers / notes |
+|---|---|---|---|
+| **3A-A Profile privacy** | **VERIFIED (already wired)** | `GET /account/:username` applies `filterPrivateAccountData`; owner/approved-follower/non-follower redaction in `middlewares/privacy.js`; `test/privacy.test.js` passes. Prior "defect" was incorrect. | Remote RLS unverified. |
+| **3A-B Persistent posts/comments API** | **IMPLEMENTED; TESTED** | Fixed `findPosts` alias bug (`comments`→`postComments`); added `updatePost`, `findPostsByAuthors`; mounted `GET /posts` (feed pagination) and `PATCH /posts/:postId` (ownership validator); `getPostInfo` 404. Isolated real-SQLite `postsIntegration.test.js` + `feed.test.js` pass. | No new migration. |
+| **3A-C DB integrity** | **VERIFIED (isolated)** | Ownership, parent-post existence, comment cascade verified on isolated SQLite. 11 legacy users preserved (`total:11, unmapped:11`). | Remote Supabase RLS BLOCKED. |
+| **3A-D Frontend feed** | **IMPLEMENTED; BUILD VERIFIED** | `frontend/src/api.ts` feed/comment calls; new `PersistentFeed.tsx` (loading/empty/error/pagination/create/edit/delete/ownership/comments); mounted in `App.tsx` authenticated branch. `npm run lint` + `npm run build` pass. | Authenticated browser click-through not run. |
+
+**3A changes:** modified `backend/src/post/post.service.js`, `post.controller.js`, `post.router.js`, `post.provider.js`; `frontend/src/api.ts`, `frontend/src/App.tsx`; fixed `backend/test/feed.test.js`. New: `backend/src/post/validators/update-post.validator.js`, `backend/test/postsIntegration.test.js`, `frontend/src/components/PersistentFeed.tsx`, `docs/MIXER_PHASE_3A_IMPLEMENTATION_REPORT.md`, `docs/MIXER_PHASE_3A_CHECKPOINT.md`. No DB/schema migration; no destructive ops; no commit/push/deploy.
+
+**3A verification:** `npm --prefix backend test` → 70 tests, 68 pass, 2 skipped (opt-in), 0 fail; `MIXER_SOCKET_TRANSPORT_TEST=1` → 70/70; `npm run lint` + `npm run build` pass; audits 0 vulns; `git diff --check` pass.
+
+**3A verdict: COMPLETE WITH BLOCKERS** — privacy enforced/tested; posts/comments persist via real API with ownership; frontend connected; legacy users preserved. Blockers: remote RLS, live Supabase/Realtime, browser QA; out-of-scope calls/notifications/media/AI.
+
+**Next (3B):** composite `(authorId, createdAt)` index migration; scope `getFeed` to following graph via `findPostsByAuthors`; realtime post/comment delivery; notifications/media; live RLS when CLI+credentials available.
+
+## Phase 2D — Security verification and Phase 3A gate (2026-12-20)
+
+| Workstream / Gate | Status | Evidence & verified findings | Blockers / notes |
+|---|---|---|---|
+| P0 canonical identity | LOCAL TESTED | Supabase-only bearer auth, server-side UUID-to-numeric mapping, account-link password proof, forged-id fail-closed regression; backend+socket transport suites pass. | Deployed RLS not checked. |
+| P1 post/comment validation | IMPLEMENTED; TESTED | `backend/test/inputValidation.test.js`: malformed/oversized/non-array tags, null/missing tags, invalid titles, invalid comment ids/text, unknown post 404, public cross-user comment. | Isolated fixtures only, not production DB. |
+| P1 privacy route | CONFIRMED DEFECT / OPEN | `/account/:username` does not invoke `middlewares/privacy.js`; private profile enforcement absent at this route. | Fix with owner/follower/non-follower tests before expanding private social data. |
+| P2 frontend persistence | MOCKED / LOCAL-ONLY | `App.tsx` uses hard-coded starter posts/contacts/stories and local state/localStorage; buttons generate local success. | Persistent data integration remains Phase 3A work. |
+| P3 messaging/calls | PARTIAL | Authenticated Supabase+Socket.IO chat and local membership/message transport tests exist. No typing/presence/read receipt; CallPanel unmounted and start-call changes only local state. | Live deployed services not verified. |
+| P4 external services | BLOCKED / PARTIAL | RLS files/pgTAP exist; Docker available; Supabase CLI absent. R2/Sentry/email absent in active code; LiveKit backend token partial only. | Do not infer working service from env setting. |
+
+**2D changes:** modified `backend/src/post/post.controller.js`, `backend/src/comment/comment.controller.js`, `backend/src/comment/comment.service.js`; new untracked `backend/test/inputValidation.test.js`; updated taskboard/report; new readiness report. No database/schema migration or real-data operation. Existing tar override predates 2D; installed `tar@8.1.10`, audits returned 0 vulnerabilities.
+
+**Verification:** `npm run test` PASS (backend + frontend TS/build/lint); `MIXER_SOCKET_TRANSPORT_TEST=1 npm --prefix backend test` 65/65 pass; root/frontend/backend applicable `npm audit` 0 vulnerabilities; `git diff --check` pass. `supabase --version` unavailable; remote RLS blocked. Browser navigation failed (invalid/no local address); authenticated UI not browser-verified.
+
+**Phase 3A verdict: READY WITH BLOCKERS** — one scoped authenticated persistence vertical slice can begin; keep private social visibility out of scope until privacy route defect and RLS limits addressed. Full evidence/feature matrix: `docs/MIXER_PHASE_2D_READINESS_REPORT.md`.
+
+**Next exact task:** fix `/account/:username` privacy filtering with owner/approved-follower/non-follower/missing-user tests, then implement one persistent authenticated post-feed vertical slice against isolated local DB with ownership/error tests; preserve the 11 legacy users.
+
 ## Phase 2C — Legacy auth dead-code removal + spoofing regression (2026-12-20)
 
 | Workstream / Gate | Status | Evidence & Verified Findings | Blockers / Notes |

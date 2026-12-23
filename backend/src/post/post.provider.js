@@ -1,21 +1,27 @@
 import models from "../../config/database/index.js";
+import { NotificationService } from "../notification/notification.service.js";
 import deletePostValidator from "./validators/delete-post.validator.js";
+import updatePostValidator from "./validators/update-post.validator.js";
 import likeValidator from "./validators/like.validator.js";
 import { PostController } from "./post.controller.js";
 import { PostService } from "./post.service.js";
-import { isAuthenticated } from "../../middlewares/authentication.js";
+import { requireLinkedSupabaseUser } from "../../middlewares/identityAuthentication.js";
 import { authService } from "../auth/auth.provider.js";
 import { SAFE_USER } from "../../lib/attributes.js";
 
+const notificationService = new NotificationService(models.Notification, models.User, SAFE_USER);
 const postService = new PostService(
     models.User,
     models.Post,
     models.Comment,
     models.PostReaction,
     models.CommentReaction,
-    SAFE_USER
+    SAFE_USER,
+    models.Follow,
+    models.SavedPost,
+    models.Block
 );
-const postController = new PostController(postService);
+const postController = new PostController(postService, notificationService);
 
 const loader = {};
 
@@ -29,11 +35,15 @@ loader.controllers = {
 };
 
 loader.middlewares = {
-    isAuthenticated: isAuthenticated.bind(null, loader.services.authService),
+    isAuthenticated: requireLinkedSupabaseUser,
 };
 
 loader.validators = {
     deletePostValidator: deletePostValidator.bind(
+        null,
+        loader.services.postService
+    ),
+    updatePostValidator: updatePostValidator.bind(
         null,
         loader.services.postService
     ),

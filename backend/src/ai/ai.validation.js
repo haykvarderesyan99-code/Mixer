@@ -1,3 +1,5 @@
+import { getProvider, getModel } from "./providers.js";
+
 const modes = new Set(["chat", "caption", "rewrite", "summarize"]);
 const tones = new Set(["professional", "casual", "funny", "inspirational", "formal"]);
 const maxMessageCount = 20;
@@ -49,7 +51,19 @@ export function validateAIRequest(body) {
             return { error: "The latest conversation message must be from the user." };
         }
 
-        return { data: { messages, mode, tone } };
+        let provider;
+        let model;
+        if (body.provider !== undefined && body.model !== undefined) {
+            if (typeof body.provider !== "string" || typeof body.model !== "string") {
+                return { error: "provider and model must be strings." };
+            }
+            const p = getProvider(body.provider);
+            if (!p) return { error: "Unknown AI provider." };
+            if (!getModel(p, body.model)) return { error: "Unknown model for provider." };
+            provider = body.provider;
+            model = body.model;
+        }
+        return { data: { messages, mode, tone, ...(provider ? { provider, model } : {}) } };
     }
 
     if (
@@ -60,5 +74,17 @@ export function validateAIRequest(body) {
         return { error: `Prompt must be non-empty and no longer than ${maxPromptLength} characters.` };
     }
 
-    return { data: { prompt: body.prompt, mode, tone } };
+    let provider;
+    let model;
+    if (body.provider !== undefined && body.model !== undefined) {
+        if (typeof body.provider !== "string" || typeof body.model !== "string") {
+            return { error: "provider and model must be strings." };
+        }
+        const p = getProvider(body.provider);
+        if (!p) return { error: "Unknown AI provider." };
+        if (!getModel(p, body.model)) return { error: "Unknown model for provider." };
+        provider = body.provider;
+        model = body.model;
+    }
+    return { data: { prompt: body.prompt, mode, tone, ...(provider ? { provider, model } : {}) } };
 }

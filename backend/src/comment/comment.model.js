@@ -35,6 +35,18 @@ export default function (sequelize, DataTypes) {
             onDelete: "CASCADE",
             hooks: true,
         });
+        Comment.hasMany(models.Comment, {
+            foreignKey: "parentCommentId",
+            as: "replies",
+            onDelete: "CASCADE",
+            onUpdate: "CASCADE",
+        });
+        Comment.belongsTo(models.Comment, {
+            foreignKey: "parentCommentId",
+            as: "parent",
+            onDelete: "CASCADE",
+            onUpdate: "CASCADE",
+        });
     };
 
     return Comment;

@@ -20,7 +20,7 @@
 | **Mixer Branding** | `VITE_MIXER_LOGO_URL` | Frontend build env | Optional BrandMark image | **Optional**, empty in example | **NOT TESTED**; SVG fallback is present in source |
 | **GIPHY API** | `VITE_GIPHY_API_KEY` | Frontend build env | GIF search and trending picker | **Placeholder only** in `frontend/.env.example` | **NOT TESTED** with a valid GIPHY key |
 | **DeepSeek AI** | `DEEPSEEK_API_KEY` | Backend runtime env | Server-side AI requests | Blank entry in `backend/.env.example`; no runtime provider key was verified | **NOT TESTED**; absent key now fails closed with 503, no echo fallback |
-| **JWT Server Secret** | `JWT_SECRET` | Backend runtime env | Legacy Express JWT signing and Socket.IO auth | Was present in tracked `backend/.env`; index removal is staged, local file preserved and ignored; history remains | **SECURITY ACTION REQUIRED**; rotate it and follow owner-approved history cleanup |
+| **JWT Server Secret** | `JWT_SECRET` | Backend runtime env | Legacy Express JWT signing and Socket.IO auth | Was present in tracked `backend/.env`; removed from current branch, local file preserved/ignored; history remains | **SECURITY ACTION REQUIRED**; rotate it and follow owner-approved history cleanup |
 | **Backend Port** | `PORT` | Backend runtime env | Express/Socket.IO listener | Example only; defaults to `4002` | **NOT TESTED** in deployment; listener currently binds loopback |
 | **CORS Client Origin** | `CLIENT_ORIGIN` | Backend runtime env | Express and Socket.IO origin checks | Example only; default origins are local development addresses | **NOT TESTED** for a production domain |
 | **SQLite Database Name** | `DB_NAME` | Backend runtime env | Legacy Sequelize SQLite file | Example only; defaults to `database.sqlite` | **NOT TESTED**; not a recommended persistent production store |
@@ -43,7 +43,7 @@
 
 ### 2.2 DeepSeek AI
 - **Backend Key:** `DEEPSEEK_API_KEY`.
-- **Status:** Server-side gateway code exists in `backend/src/ai/ai.service.js`; `/ai/chat` and `/ai/generate` are not authenticated, so the endpoint is not a secured user gateway.
+- **Status:** Server-side gateway code exists in `backend/src/ai/ai.service.js`; `/ai/chat` and `/ai/generate` require `requireSupabaseUser` in `backend/src/ai/ai.router.js`, with per-user AI rate limiting.
 - **Security Check:** Zero exposure of `DEEPSEEK_API_KEY` in frontend bundles, network headers, or client requests. The frontend communicates with the local proxy at `/ai/chat`.
 
 ### 2.3 GIPHY API
@@ -69,4 +69,4 @@
 - The environment scan found exactly these frontend build variables: `VITE_API_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_MIXER_LOGO_URL`, and `VITE_GIPHY_API_KEY`.
 - Backend source reads `PORT`, `CLIENT_ORIGIN`, `JWT_SECRET`, `NODE_ENV`, `DB_NAME`, `DEEPSEEK_API_KEY`, and `GMAIL_HOST`/`GMAIL_USER`/`GMAIL_PASS`.
 - No provider request, authentication round-trip, or live SMTP/GIPHY/DeepSeek integration was tested. The successful frontend build is not evidence that these services are configured.
-- The previously tracked `backend/.env` must be handled as a leaked secret: the index removal is staged and the local file is preserved/ignored, but the historical commit remains. Rotate the key outside this report and obtain owner approval for history cleanup. No secret value is reproduced here.
+- The previously tracked `backend/.env` must be handled as a leaked secret: it is removed from the current branch and the local file is preserved/ignored, but the historical commit remains. Rotate the key outside this report and obtain owner approval for history cleanup. No secret value is reproduced here.

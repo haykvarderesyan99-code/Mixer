@@ -1,4 +1,4 @@
-export default function (sequelize, DataTypes) {
+ export default function (sequelize, DataTypes) {
     const User = sequelize.define(
         "User",
         {
@@ -56,6 +56,12 @@ export default function (sequelize, DataTypes) {
                 type: DataTypes.ENUM("system", "light", "dark"),
                 allowNull: false,
                 defaultValue: "system",
+            },
+            supabase_id: {
+                type: DataTypes.STRING,
+                allowNull: true,
+                unique: true,
+                comment: "Maps Supabase auth.users.id (UUID) to legacy numeric User.id. Nullable during transition; existing legacy users have NULL.",
             },
         },
         {

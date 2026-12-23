@@ -7,25 +7,17 @@ import SwaggerParser from "@apidevtools/swagger-parser";
 import models from "./config/database/index.js";
 import http from "http";
 import { Server } from "socket.io";
-import jwt from "jsonwebtoken";
-import { randomBytes } from "node:crypto";
 import dotenv from "dotenv";
 import fs from "fs";
 import { fileURLToPath } from "url";
 import { apiLimiter } from "./middlewares/rateLimiter.js";
+import { createOriginPolicy } from "./lib/originPolicy.js";
 import helmet from "helmet";
-import { isChatMember, parseChatId } from "./lib/chatAccess.js";
+import { createSocketAuthMiddleware } from "./lib/socketAuth.js";
+import { createSupabaseChatGateway } from "./lib/supabaseChatAccess.js";
+import { registerMixerSocketHandlers } from "./lib/socketHandlers.js";
 
 dotenv.config();
-
-if (!process.env.JWT_SECRET && process.env.NODE_ENV !== "production") {
-    process.env.JWT_SECRET = randomBytes(32).toString("hex");
-    console.warn("JWT_SECRET is not set; generated an ephemeral development-only secret.");
-}
-
-if (!process.env.JWT_SECRET) {
-    throw new Error("JWT_SECRET must be configured when NODE_ENV=production.");
-}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT) || 4002;
@@ -42,22 +34,7 @@ const clientOrigins = (process.env.CLIENT_ORIGIN || defaultClientOrigins.join(",
     .map((origin) => origin.trim())
     .filter(Boolean);
 const corsOptions = {
-    origin(origin, callback) {
-        if (!origin) return callback(null, true);
-
-        if (clientOrigins.includes(origin)) return callback(null, true);
-
-        try {
-            const { hostname } = new URL(origin);
-            if (hostname === "localhost" || hostname === "127.0.0.1") {
-                return callback(null, true);
-            }
-        } catch {
-            // ignore invalid origins
-        }
-
-        return callback(new Error("Origin is not allowed by CORS"));
-    },
+    origin: createOriginPolicy(clientOrigins, process.env.NODE_ENV !== "production"),
     credentials: true,
 };
 
@@ -119,132 +96,10 @@ const io = new Server(server, {
     maxHttpBufferSize: 64 * 1024,
 });
 
-io.use((socket, next) => {
-    try {
-        const token =
-            socket.handshake.auth && socket.handshake.auth.token
-                ? String(socket.handshake.auth.token)
-                : "";
+io.use(createSocketAuthMiddleware());
 
-        if (!token || token.length > 8192) return next(new Error("Unauthorized"));
-
-        const secret = process.env.JWT_SECRET;
-        if (!secret) return next(new Error("Server misconfigured"));
-
-        const payload = jwt.verify(token, secret);
-        const userId = payload && payload.id ? Number(payload.id) : 0;
-
-        if (!Number.isSafeInteger(userId) || userId <= 0) return next(new Error("Unauthorized"));
-
-        socket.data.userId = userId;
-        next();
-    } catch {
-        next(new Error("Unauthorized"));
-    }
-});
-
-io.on("connection", (socket) => {
-    const userId = Number(socket.data.userId);
-    let messageWindowStartedAt = Date.now();
-    let messagesInWindow = 0;
-
-    const memberOfChat = async (chatId) => {
-        try {
-            return await isChatMember(models.Member, chatId, userId);
-        } catch (error) {
-            console.error("Socket chat membership check failed.", {
-                name: error instanceof Error ? error.name : "UnknownError",
-            });
-            socket.emit("dm:error", { message: "Chat access could not be verified." });
-            return false;
-        }
-    };
-
-    socket.on("call:join", async (data) => {
-        const chatId = parseChatId(data?.room);
-        if (!chatId || !(await memberOfChat(chatId))) return;
-        const room = String(chatId);
-        const safeRoom = `call:${chatId}`;
-        const existingPeers = io.sockets.adapter.rooms.get(safeRoom);
-        socket.join(safeRoom);
-        if (existingPeers && existingPeers.size > 0) {
-            socket.to(safeRoom).emit("call:peer-joined", { room });
-        }
-    });
-
-    socket.on("call:leave", async (data) => {
-        const chatId = parseChatId(data?.room);
-        if (!chatId || !(await memberOfChat(chatId))) return;
-        socket.leave(`call:${chatId}`);
-    });
-
-    for (const event of ["call:invite", "call:offer", "call:answer", "call:ice-candidate", "call:hangup"]) {
-        socket.on(event, async (data) => {
-            if (!data || typeof data !== "object" || Array.isArray(data)) return;
-            const chatId = parseChatId(data.room);
-            if (!chatId || !(await memberOfChat(chatId))) return;
-            socket.to(`call:${chatId}`).emit(event, {
-                ...data,
-                room: String(chatId),
-                from: userId,
-            });
-        });
-    }
-
-    socket.on("dm:join", async (data) => {
-        const chatId = parseChatId(data?.chatId);
-        if (!chatId || !(await memberOfChat(chatId))) return;
-        socket.join(`chat:${chatId}`);
-    });
-
-    socket.on("dm:leave", (data) => {
-        const chatId = parseChatId(data?.chatId);
-        if (!chatId) return;
-        socket.leave(`chat:${chatId}`);
-    });
-
-    socket.on("dm:message:send", async (data) => {
-        try {
-            const chatId = parseChatId(data?.chatId);
-            const text = typeof data?.text === "string" ? data.text.trim() : "";
-
-            if (!chatId || !text || text.length > 4096) {
-                socket.emit("dm:error", { message: "Message is invalid or too long." });
-                return;
-            }
-
-            const now = Date.now();
-            if (now - messageWindowStartedAt >= 10_000) {
-                messageWindowStartedAt = now;
-                messagesInWindow = 0;
-            }
-            messagesInWindow += 1;
-            if (messagesInWindow > 20) {
-                socket.emit("dm:error", { message: "Too many messages. Please slow down." });
-                return;
-            }
-
-            if (!(await memberOfChat(chatId))) return;
-
-            const saved = await models.Message.create({ chatId, userId, text });
-            const messagePayload = {
-                id: saved.id,
-                chatId: saved.chatId,
-                userId: saved.userId,
-                text: saved.text,
-                createdAt: saved.createdAt,
-            };
-            const room = `chat:${chatId}`;
-            const recipients = await io.in(room).fetchSockets();
-            await Promise.all(recipients.map(async (recipient) => {
-                const recipientUserId = Number(recipient.data.userId);
-                if (!(await isChatMember(models.Member, chatId, recipientUserId))) return;
-                recipient.emit("dm:message:new", messagePayload);
-            }));
-        } catch {
-            socket.emit("dm:error", { message: "Failed to send message." });
-        }
-    });
+registerMixerSocketHandlers(io, {
+    chatGateway: createSupabaseChatGateway(),
 });
 
 server.listen(port, "127.0.0.1", () => {

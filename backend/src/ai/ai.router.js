@@ -33,6 +33,7 @@ const aiLimiter = rateLimit({
 const service = new AIService();
 const controller = new AIController(service);
 
+aiRouter.get("/models", requireSupabaseUser, controller.models);
 aiRouter.post("/generate", requireSupabaseUser, aiLimiter, controller.generate);
 aiRouter.post("/chat", requireSupabaseUser, aiLimiter, controller.generate);
 

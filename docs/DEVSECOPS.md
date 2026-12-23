@@ -25,4 +25,4 @@
 
 ## Current CI
 
-No project-owned GitHub Actions workflow was found in the reconciliation pass. CI source may be added, but live migration and deployment jobs remain blocked until a disposable test environment and approved deployment configuration exist.
+Mixer has a project-owned GitHub Actions workflow at `.github/workflows/mixer-ci.yml`. It currently runs backend tests, frontend typecheck/lint/build, Vercel static-output validation and a Gitleaks full-history secret scan. Dependency reporting is summary-only for root/frontend packages, while the backend audit is a blocking security gate; the current high `tar` advisory makes that gate fail until a safe upstream dependency resolution is applied. Live migration and deployment jobs remain blocked until a disposable test environment and approved deployment configuration exist.
