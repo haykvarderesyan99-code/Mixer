@@ -97,6 +97,17 @@ export class AccountController {
     }
 
     async deleteAccount(req, res) {
-        return res.status(501).send({ message: "Account deletion is not implemented." });
+        const userId = req.user?.id;
+        if (userId === undefined) {
+            return res.status(401).send({ message: "Unauthorized: no user context" });
+        }
+        const user = await this.service.findUser({ id: userId });
+        if (!user) {
+            return res.status(404).send({ message: "User not found" });
+        }
+        // Soft delete: mark as deleted rather than hard remove
+        user.deletedAt = new Date();
+        await user.save();
+        return res.status(200).send({ message: "Account successfully deleted" });
     }
 }

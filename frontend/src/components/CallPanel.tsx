@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth-context";
 import { useSocket } from "../hooks/useSocket";
+import { getTurnServer } from "../api";
 
 type CallPanelProps = {
   mode: "Voice" | "Video";
@@ -87,9 +88,14 @@ export default function CallPanel({ mode, room, contactName, onEnd }: CallPanelP
         if (!cancelled) setStatus(`Ready for ${mode.toLowerCase()} call with ${contactName}`);
 
         if (token && UUID_PATTERN.test(room)) {
-          const connection = new RTCPeerConnection({
-            iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
-          });
+          let iceServers: RTCIceServer[] = [{ urls: "stun:stun.l.google.com:19302" }];
+          try {
+            const turn = await getTurnServer();
+            iceServers = turn.iceServers.map((s) => ({ urls: s.urls, username: s.username, credential: s.credential }));
+          } catch {
+            // Fall back to public STUN if TURN relay is not configured.
+          }
+          const connection = new RTCPeerConnection({ iceServers });
           peer.current = connection;
           sendOfferRef.current = async () => {
             const offer = await connection.createOffer();

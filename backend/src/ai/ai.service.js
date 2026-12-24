@@ -56,7 +56,10 @@ export class AIService {
         return out;
     }
 
-    async callProvider(provider, model, history, { maxOutputTokens }) {
+    async callProvider(provider, model, history, { maxOutputTokens, signal } = {}) {
+        const requestSignal = signal
+            ? AbortSignal.any([signal, AbortSignal.timeout(20000)])
+            : AbortSignal.timeout(20000);
         const apiKey = this.env[provider.envKey];
         const url = `${provider.baseUrl}${provider.chatPath}`;
         const headers = buildAuthHeaders(provider, apiKey);
@@ -85,9 +88,15 @@ export class AIService {
                 method: "POST",
                 headers,
                 body: JSON.stringify(body),
-                signal: AbortSignal.timeout(20000),
+                signal: requestSignal,
             });
         } catch (error) {
+            if (requestSignal.aborted && signal?.aborted) {
+                const cancelled = new Error("AI generation was cancelled.");
+                cancelled.name = "AbortError";
+                cancelled.code = "aborted";
+                throw cancelled;
+            }
             const err = new Error("AI provider request failed.");
             err.status = 503;
             err.code = error?.name === "TimeoutError" ? "timeout" : "network";
@@ -117,6 +126,153 @@ export class AIService {
         return reply;
     }
 
+    /**
+     * Stream a reply from the resolved provider. Invokes `onChunk(text)` for
+     * each text delta. Returns the full reply text. Non-streaming providers
+     * or missing stream support fall back to a single chunk. Server-side keys
+     * only; never exposes credentials.
+     */
+    async streamGenerate({ prompt, messages, mode = "chat", tone, provider, model, onChunk, signal } = {}) {
+        if (signal?.aborted) {
+            const error = new Error("AI generation was cancelled.");
+            error.name = "AbortError";
+            error.code = "aborted";
+            throw error;
+        }
+        const requestSignal = signal
+            ? AbortSignal.any([signal, AbortSignal.timeout(30000)])
+            : AbortSignal.timeout(30000);
+        const throwIfAborted = () => {
+            if (requestSignal.aborted) {
+                const error = new Error("AI generation was cancelled.");
+                error.name = "AbortError";
+                error.code = "aborted";
+                throw error;
+            }
+        };
+        const safeOnChunk = (text) => {
+            throwIfAborted();
+            if (typeof onChunk === "function") onChunk(text);
+        };
+        throwIfAborted();
+        const target = this.resolveTarget({ provider, model });
+        if (target.error) {
+            const err = new Error(target.error);
+            err.status = target.status;
+            throw err;
+        }
+        const { provider: p, model: m } = target;
+        if (!isProviderConfigured(p, this.env)) {
+            const err = new Error("AI provider is not configured.");
+            err.status = 503;
+            err.code = "not_configured";
+            throw err;
+        }
+        const full = this.buildMessages({ prompt, messages, mode, tone });
+        const history = budgetHistory(full, m.maxInputTokens);
+        const apiKey = this.env[p.envKey];
+        const url = `${p.baseUrl}${p.chatPath}`;
+        const headers = buildAuthHeaders(p, apiKey);
+        const body = p.auth === "anthropic"
+            ? {
+                model: m.id,
+                max_tokens: m.maxOutputTokens,
+                stream: true,
+                system: history.find((h) => h.role === "system")?.content,
+                messages: history.filter((h) => h.role !== "system").map((h) => ({ role: h.role, content: h.content })),
+            }
+            : { model: m.id, messages: history, max_tokens: m.maxOutputTokens, temperature: 0.7, stream: true };
+
+        let response;
+        try {
+            response = await this.fetch(url, {
+                method: "POST", headers, body: JSON.stringify(body), signal: requestSignal,
+            });
+        } catch (error) {
+            if (requestSignal.aborted) {
+                const cancelled = new Error("AI generation was cancelled.");
+                cancelled.name = "AbortError";
+                cancelled.code = "aborted";
+                throw cancelled;
+            }
+            const err = new Error("AI provider request failed.");
+            err.status = 503; err.code = error?.name === "TimeoutError" ? "timeout" : "network";
+            throw err;
+        }
+        if (!response.ok) {
+            const err = new Error("AI provider returned an unsuccessful response.");
+            err.code = response.status === 413 ? "context_too_large" : response.status === 429 ? "rate_limited" : "provider_error";
+            err.status = response.status === 429 || response.status === 413 ? 429 : 503;
+            err.providerStatus = response.status;
+            throw err;
+        }
+        // Parse an SSE stream into text deltas. Provider-specific event shapes
+        // are normalized to plain text chunks.
+        let fullText = "";
+        const consume = (line) => {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith("data:")) return;
+            const payload = trimmed.slice(5).trim();
+            if (!payload || payload === "[DONE]") return;
+            let parsed;
+            try {
+                parsed = JSON.parse(payload);
+            } catch {
+                return; // Ignore non-JSON provider heartbeat lines.
+            }
+            const delta = parsed?.choices?.[0]?.delta?.content
+                ?? parsed?.delta?.text
+                ?? parsed?.content?.find?.((c) => c.type === "text_delta")?.text
+                ?? (typeof parsed?.choices?.[0]?.delta?.text === "string" ? parsed.choices[0].delta.text : null);
+            if (typeof delta === "string" && delta) {
+                fullText += delta;
+                safeOnChunk(delta);
+            }
+        };
+        if (response.body && typeof response.body.getReader === "function") {
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+            const cancelReader = () => { void reader.cancel(); };
+            let rejectOnAbort;
+            const aborted = new Promise((_, reject) => { rejectOnAbort = reject; });
+            const rejectForAbort = () => {
+                const error = new Error("AI generation was cancelled.");
+                error.name = "AbortError";
+                error.code = "aborted";
+                rejectOnAbort(error);
+            };
+            if (requestSignal.aborted) rejectForAbort();
+            else requestSignal.addEventListener("abort", rejectForAbort, { once: true });
+            requestSignal.addEventListener("abort", cancelReader, { once: true });
+            try {
+                for (;;) {
+                    throwIfAborted();
+                    const { done, value } = await Promise.race([reader.read(), aborted]);
+                    if (done) break;
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split("\n");
+                    buffer = lines.pop() ?? "";
+                    lines.forEach(consume);
+                }
+                buffer += decoder.decode();
+                if (buffer) consume(buffer);
+            } finally {
+                requestSignal.removeEventListener("abort", cancelReader);
+                requestSignal.removeEventListener("abort", rejectForAbort);
+                reader.releaseLock();
+            }
+            throwIfAborted();
+        }
+        throwIfAborted();
+        if (!fullText.trim()) {
+            // Fall back to a non-streaming call if the provider returned no deltas.
+            const reply = await this.callProvider(p, m, history, { maxOutputTokens: m.maxOutputTokens, signal });
+            safeOnChunk(reply);
+            return { source: p.id, model: m.id, content: reply, mode, streaming: true, timestamp: new Date().toISOString() };
+        }
+        return { source: p.id, model: m.id, content: fullText, mode, streaming: true, timestamp: new Date().toISOString() };
+    }
     async generate({ prompt, messages, mode = "chat", tone, provider, model }) {
         const target = this.resolveTarget({ provider, model });
         if (target.error) {

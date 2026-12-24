@@ -185,8 +185,6 @@ export class AccountService {
 
             const { username, firstName, lastName } = user;
 
-            await this.chatService.cleanupChatsForDeletedUser(userId, t);
-
             await this.followModel.destroy({
                 where: {
                     [this.Op.or]: [{ from: userId }, { to: userId }],
@@ -198,6 +196,11 @@ export class AccountService {
                 where: { id: userId },
                 transaction: t,
             });
+
+            // Clean up chats only after the user is soft-deleted so that a
+            // 1:1 chat is removed when both members are deleted (order matters:
+            // cleanup must see this user's deletedAt).
+            await this.chatService.cleanupChatsForDeletedUser(userId, t);
 
             return { username, firstName, lastName };
         });

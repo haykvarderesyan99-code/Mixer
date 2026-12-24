@@ -1,6 +1,8 @@
 import express from "express";
 import { AIService } from "./ai.service.js";
 import { AIController } from "./ai.controller.js";
+import models from "../../config/database/index.js";
+import { AIConversationService } from "./ai-conversation.service.js";
 import { rateLimit } from "express-rate-limit";
 import { requireSupabaseUser } from "../../middlewares/supabaseAuthentication.js";
 import { emitSecurityEvent } from "../../lib/securityEvents.js";
@@ -31,9 +33,15 @@ const aiLimiter = rateLimit({
 });
 
 const service = new AIService();
-const controller = new AIController(service);
+const conversationService = new AIConversationService(models.AIConversation, models.AIConversationMessage);
+const controller = new AIController(service, conversationService);
 
 aiRouter.get("/models", requireSupabaseUser, controller.models);
 aiRouter.post("/generate", requireSupabaseUser, aiLimiter, controller.generate);
 aiRouter.post("/chat", requireSupabaseUser, aiLimiter, controller.generate);
+aiRouter.post("/stream", requireSupabaseUser, aiLimiter, controller.streamGenerate);
+aiRouter.get("/conversations", requireSupabaseUser, controller.listConversations);
+aiRouter.post("/conversations", requireSupabaseUser, controller.createConversation);
+aiRouter.get("/conversations/:id", requireSupabaseUser, controller.getMessages);
+aiRouter.delete("/conversations/:id", requireSupabaseUser, controller.deleteConversation);
 

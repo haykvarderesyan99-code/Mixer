@@ -163,8 +163,17 @@ export async function getFeed(limit = 10, offset = 0, scope: FeedScope = "all"):
 export async function getPost(postId: number): Promise<ApiPost> {
   return (await api.get(`/posts/${postId}`)).data.postInfo as ApiPost;
 }
-export async function createPost(input: { title: string; description?: string; location?: string; tags?: string[] }): Promise<ApiPost> {
-  return (await api.post(`/posts`, input)).data.postInfo as ApiPost;
+export async function createPost(input: { title: string; description?: string; location?: string; tags?: string[]; image?: File }): Promise<ApiPost> {
+  const formData = new FormData();
+  formData.append("title", input.title);
+  if (input.description !== undefined) formData.append("description", input.description);
+  if (input.location !== undefined) formData.append("location", input.location);
+  if (input.tags !== undefined) formData.append("tags", JSON.stringify(input.tags));
+  if (input.image !== undefined) formData.append("image", input.image);
+  const response = await api.post(`/posts`, formData, {
+    headers: { "Content-Type": "multipart/form-data" },
+  });
+  return response.data.postInfo as ApiPost;
 }
 export async function updatePost(postId: number, input: { title?: string; description?: string; location?: string; tags?: string[] }): Promise<ApiPost> {
   return (await api.patch(`/posts/${postId}`, input)).data.postInfo as ApiPost;
@@ -182,6 +191,27 @@ export async function addPostComment(postId: number, text: string): Promise<ApiC
 /**
  * SOCIAL GRAPH — follow, followers/following lists, status (Phase 3B).
  */
+
+export const getAiModels = async (accessToken: string) => {
+  const response = await api.get(`/ai/models`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  return response.data;
+};
+
+export const aiGenerate = async (data: {
+  prompt: string;
+  messages?: Array<{ role: string; content: string }>;
+  mode?: string;
+  tone?: string;
+  provider?: string;
+  model?: string;
+}, accessToken: string) => {
+  const response = await api.post(`/ai/generate`, data, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  return response.data;
+};
 export type FollowStatus = "none" | "pending" | "following";
 export type FollowListUser = { id: number; username: string; firstName?: string; lastName?: string };
 export type FollowItem = { id: number; createdAt?: string; sender?: FollowListUser; receiver?: FollowListUser };
@@ -279,4 +309,104 @@ export async function markAllNotificationsRead(): Promise<void> {
 }
 export async function deleteNotification(id: number): Promise<void> {
   await api.delete(`/notifications/${id}`);
+}
+
+/**
+ * ACADEMY — persistent lesson progress (Phase 8).
+ * Progress is scoped to the authenticated user and stored server-side.
+ */
+export type AcademyProgress = {
+  lessonId: string;
+  progress: number;
+  completed: boolean;
+  completedAt?: string | null;
+};
+export type AcademyProgressPage = { progress: AcademyProgress[] };
+
+export async function getAcademyProgress(): Promise<AcademyProgressPage> {
+  return (await api.get(`/academy/progress`)).data as AcademyProgressPage;
+}
+export async function getAcademyLessonProgress(lessonId: string): Promise<AcademyProgress | null> {
+  return (await api.get(`/academy/progress/${encodeURIComponent(lessonId)}`)).data.progress as AcademyProgress | null;
+}
+export async function setAcademyLessonProgress(lessonId: string, progress: number): Promise<AcademyProgress> {
+  return (await api.post(`/academy/progress/${encodeURIComponent(lessonId)}`, { progress })).data.progress as AcademyProgress;
+}
+export async function completeAcademyLesson(lessonId: string): Promise<{ completed: boolean }> {
+  return (await api.post(`/academy/complete/${encodeURIComponent(lessonId)}`)).data as { completed: boolean };
+}
+
+/**
+ * MEDIA — secure upload (Phase 4).
+ * Uploads a single file via multipart form data. Returns the public URL
+ * and metadata for the uploaded file.
+ */
+export type MediaUploadResult = {
+  url: string;
+  mediaType: "image" | "video" | "audio";
+  size: number;
+  filename: string;
+};
+
+export async function uploadMedia(
+  file: File,
+  onProgress?: (percent: number) => void
+): Promise<MediaUploadResult> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const response = await api.post<MediaUploadResult>("/media/upload", formData, {
+    headers: { "Content-Type": "multipart/form-data" },
+    onUploadProgress: (event) => {
+      if (onProgress && event.total) {
+        onProgress(Math.round((event.loaded * 100) / event.total));
+      }
+    },
+  });
+  return response.data as MediaUploadResult;
+}
+
+/**
+ * CALLS — WebRTC signaling (Phase 6).
+ * TURN credentials and LiveKit tokens require call membership authorization.
+ */
+export type TurnCredentials = {
+  iceServers: Array<{ urls: string; username: string; credential: string }>;
+  ttlSeconds: number;
+  expiresAt: string;
+};
+
+export type LiveKitToken = {
+  url: string;
+  room: string;
+  token: string;
+  expiresAt: string;
+};
+
+export async function getTurnServer(): Promise<TurnCredentials> {
+  return (await api.get(`/calls/turn`)).data as TurnCredentials;
+}
+
+export async function getLiveKitToken(roomId: string): Promise<LiveKitToken> {
+  return (await api.get(`/calls/livekit-token?room=${encodeURIComponent(roomId)}`)).data as LiveKitToken;
+}
+
+/**
+ * ACCOUNT SETTINGS — privacy, deletion, search (Phase 3B).
+ */
+export type AccountPrivacy = { isAccountPrivate: boolean };
+
+export async function getAccountPrivacy(): Promise<AccountPrivacy> {
+  return (await api.get(`/account/privacy`)).data as AccountPrivacy;
+}
+
+export async function setAccountPrivacy(isAccountPrivate: boolean): Promise<AccountPrivacy> {
+  return (await api.patch(`/account/privacy`, { isAccountPrivate })).data as AccountPrivacy;
+}
+
+export async function deleteAccount(): Promise<{ message: string }> {
+  return (await api.delete(`/account/`)).data as { message: string };
+}
+
+export async function getUserSearch(text: string): Promise<Array<{ id: number; username: string; firstName?: string; lastName?: string }>> {
+  return (await api.get(`/account/search/${encodeURIComponent(text)}`)).data as Array<{ id: number; username: string; firstName?: string; lastName?: string }>;
 }

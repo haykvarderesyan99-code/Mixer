@@ -6,6 +6,7 @@ type AIMode = "chat" | "caption" | "rewrite" | "summarize";
 type Message = { id: string; role: "user" | "assistant"; content: string; timestamp: string; model?: string };
 type ProviderModel = { id: string; provider: string; configured: boolean; contextWindow: number };
 type ProviderInfo = { provider: string; label: string; configured: boolean; models: ProviderModel[] };
+type Conversation = { id: number; title: string | null; mode: AIMode; model: string | null; provider: string | null };
 type AIAssistantPanelProps = { onGenerate?: (prompt: string, style: string, model: string) => void; history?: AIHistory[] };
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:4002";
@@ -31,6 +32,8 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
   const [error, setError] = useState<string | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [selected, setSelected] = useState<string>(""); // "provider::model"
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [conversationId, setConversationId] = useState<number | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -57,15 +60,30 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
     }
   }, []);
 
+  const loadConversations = useCallback(async (token: string) => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/ai/conversations`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) return;
+      const data = (await response.json()) as { conversations?: Conversation[] };
+      setConversations(data.conversations ?? []);
+    } catch {
+      // Conversation history is non-critical; the panel remains usable.
+    }
+  }, []);
+
   useEffect(() => {
     if (!session?.access_token) return;
     let cancelled = false;
     void (async () => {
       await Promise.resolve();
-      if (!cancelled) await loadModels(session.access_token);
+      if (!cancelled) {
+        await Promise.all([loadModels(session.access_token), loadConversations(session.access_token)]);
+      }
     })();
     return () => { cancelled = true; };
-  }, [session?.access_token, loadModels]);
+  }, [session?.access_token, loadModels, loadConversations]);
 
   const configuredModels = providers.flatMap((p) => p.models.filter((m) => m.configured).map((m) => ({ ...m, label: p.label })));
 
@@ -77,10 +95,9 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
       ? null
       : { id: `msg-${Date.now()}`, role: "user", content: mode === "rewrite" ? `Rewrite in a ${tone} tone: ${userText}` : userText, timestamp: nowTime() };
     const next = userMsg ? [...base, userMsg] : base;
-    if (userMsg) {
-      setMessages(next);
-      setInput("");
-    }
+    const assistantId = `msg-${Date.now()}-ai`;
+    setMessages([...next, { id: assistantId, role: "assistant", content: "", timestamp: nowTime() }]);
+    if (userMsg) setInput("");
     if (!session?.access_token) {
       setError("Sign in to use the AI assistant.");
       return;
@@ -91,14 +108,28 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
     abortRef.current = controller;
     try {
       const [provider, model] = selected ? selected.split("::") : [undefined, undefined];
+      let activeConversationId = conversationId;
+      if (!activeConversationId) {
+        const created = await fetch(`${API_BASE_URL}/ai/conversations`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
+          body: JSON.stringify({ mode, provider, model, title: userMsg?.content.slice(0, 60) ?? "New conversation" }),
+          signal: controller.signal,
+        });
+        if (!created.ok) throw new Error("Could not create a saved AI conversation.");
+        const data = (await created.json()) as { conversation: Conversation };
+        activeConversationId = data.conversation.id;
+        setConversationId(activeConversationId);
+      }
       const payload: Record<string, unknown> = {
+        conversationId: activeConversationId,
         messages: next.slice(-20).map((m) => ({ role: m.role, content: m.content })),
         prompt: userMsg ? userMsg.content : (next.at(-1)?.content ?? ""),
         mode,
         tone,
       };
       if (provider && model) { payload.provider = provider; payload.model = model; }
-      const response = await fetch(`${API_BASE_URL}/ai/chat`, {
+      const response = await fetch(`${API_BASE_URL}/ai/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
         body: JSON.stringify(payload),
@@ -108,14 +139,48 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
         const body = (await response.json().catch(() => ({}))) as { message?: string };
         throw new Error(body.message || `AI request failed (${response.status}).`);
       }
-      const data = (await response.json()) as { content?: string; source?: string; model?: string };
-      if (typeof data.content !== "string" || !data.content.trim()) throw new Error("The AI service returned an empty response.");
-      setMessages((prev) => [
-        ...prev,
-        { id: `msg-${Date.now()}-ai`, role: "assistant", content: data.content!, timestamp: nowTime(), model: data.model ?? data.source },
-      ]);
-      if (onGenerate) onGenerate(next.at(-1)?.content ?? "", mode.toUpperCase(), data.source ?? "AI");
+      if (!response.body) throw new Error("The AI service did not return a streaming response.");
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let fullResponse = "";
+      let source = "AI";
+      let responseModel: string | undefined;
+      let completed = false;
+      const processEvent = (event: string) => {
+        const dataLine = event.split(/\r?\n/).find((line) => line.startsWith("data:"));
+        if (!dataLine) return;
+        const eventData = JSON.parse(dataLine.slice(5).trim()) as { delta?: string; error?: string; done?: boolean; source?: string; model?: string };
+        if (eventData.error) throw new Error(eventData.error);
+        if (eventData.delta) {
+          fullResponse += eventData.delta;
+          setMessages((current) => current.map((message) => message.id === assistantId
+            ? { ...message, content: fullResponse }
+            : message));
+        }
+        if (eventData.done) {
+          completed = true;
+          source = eventData.source ?? source;
+          responseModel = eventData.model;
+        }
+      };
+      for (;;) {
+        const { done, value } = await reader.read();
+        buffer += decoder.decode(value, { stream: !done });
+        const events = buffer.split(/\r?\n\r?\n/);
+        buffer = events.pop() ?? "";
+        events.forEach(processEvent);
+        if (done) break;
+      }
+      if (buffer.trim()) processEvent(buffer);
+      if (!completed || !fullResponse.trim()) throw new Error("The AI service returned an incomplete response.");
+      setMessages((current) => current.map((message) => message.id === assistantId
+        ? { ...message, content: fullResponse, model: responseModel ?? source }
+        : message));
+      await loadConversations(session.access_token);
+      if (onGenerate) onGenerate(next.at(-1)?.content ?? "", mode.toUpperCase(), source);
     } catch (err) {
+      setMessages((current) => current.filter((message) => message.id !== assistantId || message.content.length > 0));
       if (err instanceof DOMException && err.name === "AbortError") {
         setError("Generation stopped.");
       } else {
@@ -163,6 +228,37 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
           No AI provider is configured on the server. Add a provider API key (server-side env) to enable generation.
         </p>
       )}
+
+      <div className="mb-3 flex-wrap items-center gap-2">
+        <label className="sr-only" htmlFor="ai-conversation-select">Saved conversation</label>
+        <select id="ai-conversation-select" value={conversationId ?? ""} disabled={loading}
+          onChange={(event) => {
+            const id = Number(event.target.value);
+            if (!id) { setConversationId(null); setMessages([]); return; }
+            const token = session?.access_token;
+            if (!token) return;
+            void fetch(`${API_BASE_URL}/ai/conversations/${id}`, { headers: { Authorization: `Bearer ${token}` } })
+              .then(async (response) => {
+                if (!response.ok) throw new Error("Could not load this conversation.");
+                const data = await response.json() as { messages: Array<{ id: number; role: "user" | "assistant"; content: string; createdAt: string }> };
+                setConversationId(id);
+                setMessages(data.messages.map((message) => ({
+                  id: String(message.id), role: message.role, content: message.content,
+                  timestamp: new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                })));
+                setError(null);
+              })
+              .catch((loadError: unknown) => setError(loadError instanceof Error ? loadError.message : "Could not load conversation."));
+          }}
+          className="min-w-0 flex-1 rounded-xl border-slate-700 bg-slate-900/80 px-3 py-2 text-xs text-slate-200">
+          <option value="">New conversation</option>
+          {conversations.map((conversation) => (
+            <option key={conversation.id} value={conversation.id}>{conversation.title || `Conversation ${conversation.id}`}</option>
+          ))}
+        </select>
+        <button type="button" disabled={loading} onClick={() => { setConversationId(null); setMessages([]); setError(null); }}
+          className="rounded-xl border-slate-700 px-3 py-2 text-xs text-slate-300 disabled:opacity-50">New</button>
+      </div>
 
       <div className="flex flex-wrap gap-2 mb-3">
         {MODES.map((m) => (

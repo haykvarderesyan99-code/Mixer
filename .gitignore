@@ -45,3 +45,18 @@ id_ed25519.*
 
 __pycache__/
 *.pyc
+
+# Local recovery copies, diagnostics, and tool temp state
+backend/index.js.*
+.sixth-diagnostics/
+supabase/.temp/
+hide_window*
+
+# Local SQLite database files
+backend/data/database.sqlite
+backend/data/database.sqlite-*
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm

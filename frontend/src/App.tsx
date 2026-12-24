@@ -986,8 +986,8 @@ export default function App() {
             </div>
 
             <div className="mt-6 grid gap-4">
-              <TutorialCard title="Build your first community" description="Launch a premium group and invite your first creators." progress={78} badge="Beginner" />
-              <TutorialCard title="AI caption creator" description="Use AI to rewrite your post text in any tone." progress={56} badge="Creator" />
+              <TutorialCard id="intro" title="Build your first community" description="Launch a premium group and invite your first creators." progress={78} badge="Beginner" />
+              <TutorialCard id="caption" title="AI caption creator" description="Use AI to rewrite your post text in any tone." progress={56} badge="Creator" />
             </div>
           </div>
 

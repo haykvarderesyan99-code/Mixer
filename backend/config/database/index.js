@@ -10,6 +10,8 @@ import ChatModel from "../../src/chat/chat.model.js";
 import MemberModel from "../../src/chat/member.model.js";
 import MessageModel from "../../src/chat/message.model.js";
 import NotificationModel from "../../src/notification/notification.model.js";
+import { AIConversation, AIConversationMessage } from "../../src/ai/ai-conversation.model.js";
+import LessonProgressModel from "../../src/academy/academy.model.js";
 import { sequelize } from "./database.config.js";
 import { DataTypes } from "sequelize";
 
@@ -28,6 +30,9 @@ models.Chat = ChatModel(sequelize, DataTypes);
 models.Member = MemberModel(sequelize, DataTypes);
 models.Message = MessageModel(sequelize, DataTypes);
 models.Notification = NotificationModel(sequelize, DataTypes);
+models.AIConversation = AIConversation(sequelize, DataTypes);
+models.AIConversationMessage = AIConversationMessage(sequelize, DataTypes);
+models.LessonProgress = LessonProgressModel(sequelize, DataTypes);
 
 Object.values(models).forEach((model) => {
     if (model && typeof model.associate === "function") {

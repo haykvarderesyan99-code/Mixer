@@ -42,6 +42,7 @@ export default function PersistentFeed() {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [tagsText, setTagsText] = useState("");
+  const [imageFile, setImageFile] = useState<File | null>(null);
   const [composerError, setComposerError] = useState<string | null>(null);
 
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -146,8 +147,13 @@ export default function PersistentFeed() {
     setBusy(true);
     try {
       const tags = tagsText.split(",").map((t) => t.trim()).filter(Boolean);
-      await createPost({ title: title.trim(), description: description.trim(), tags });
-      setTitle(""); setDescription(""); setTagsText("");
+      await createPost({
+        title: title.trim(),
+        description: description.trim(),
+        tags,
+        ...(imageFile ? { image: imageFile } : {}),
+      });
+      setTitle(""); setDescription(""); setTagsText(""); setImageFile(null);
       await loadPage(0, true);
     } catch (err) {
       setComposerError(errorMessage(err, "Could not create the post."));
@@ -283,6 +289,22 @@ export default function PersistentFeed() {
             placeholder="Tags (comma separated)"
             className="w-full rounded-2xl border border-slate-700 bg-slate-900/80 px-4 py-3 text-sm text-white outline-none focus:border-indigo-400"
           />
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="cursor-pointer rounded-full border border-slate-700 px-4 py-2 text-sm text-slate-300 hover:border-pink-400">
+              <input
+                type="file"
+                accept="image/*,video/*,audio/*"
+                className="hidden"
+                onChange={(e) => setImageFile(e.target.files?.[0] ?? null)}
+              />
+              {imageFile ? `Media: ${imageFile.name}` : "Add media"}
+            </label>
+            {imageFile ? (
+              <button type="button" onClick={() => setImageFile(null)} className="text-xs text-slate-400 underline">
+                Remove
+              </button>
+            ) : null}
+          </div>
           {composerError && (
             <p role="alert" className="text-sm text-rose-400">{composerError}</p>
           )}
@@ -340,6 +362,14 @@ export default function PersistentFeed() {
                     <div>
                       <h3 className="text-lg font-semibold text-white">{post.title}</h3>
                       {post.description && <p className="mt-1 text-sm text-slate-300">{post.description}</p>}
+                      {post.postImage ? (
+                        <img
+                          src={post.postImage}
+                          alt={post.title}
+                          loading="lazy"
+                          className="mt-3 max-h-96 w-full rounded-2xl object-cover"
+                        />
+                      ) : null}
                       {Array.isArray(post.tags) && post.tags.length > 0 && (
                         <p className="mt-2 text-xs text-indigo-300">{post.tags.map((t) => `#${t}`).join(" ")}</p>
                       )}
