@@ -1,6 +1,6 @@
 import express from "express";
 import init from "./post.provider.js";
-import { upload, verifyUploadedImage } from "../../lib/upload.js";
+import { mediaUpload, verifyUploadedMedia } from "../../lib/upload.js";
 
 export const postRouter = express.Router();
 
@@ -13,8 +13,8 @@ postRouter.use(isAuthenticated);
 postRouter.get("/", postController.getFeed);
 postRouter.post(
     "/",
-    upload.single("image"),
-    verifyUploadedImage,
+    mediaUpload.single("image"),
+    verifyUploadedMedia,
     postController.createNewPost
 );
 postRouter.post("/:postId/likes", likeValidator, postController.like);
@@ -23,5 +23,6 @@ postRouter.get("/saved", postController.getSavedPosts);
 postRouter.post("/:postId/save", postController.savePost);
 postRouter.delete("/:postId/save", postController.unsavePost);
 postRouter.get("/:postId", postController.getPostInfo);
+postRouter.get("/:postId/media/sign", postController.reSignPostMedia);
 postRouter.patch("/:postId", updatePostValidator, postController.updatePost);
 postRouter.delete("/:postId", deletePostValidator, postController.deletePost);

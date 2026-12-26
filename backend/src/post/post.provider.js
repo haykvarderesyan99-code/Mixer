@@ -5,11 +5,13 @@ import updatePostValidator from "./validators/update-post.validator.js";
 import likeValidator from "./validators/like.validator.js";
 import { PostController } from "./post.controller.js";
 import { PostService } from "./post.service.js";
+import createMediaService from "../media/media.service.js";
 import { requireLinkedSupabaseUser } from "../../middlewares/identityAuthentication.js";
 import { authService } from "../auth/auth.provider.js";
 import { SAFE_USER } from "../../lib/attributes.js";
 
 const notificationService = new NotificationService(models.Notification, models.User, SAFE_USER);
+const mediaService = createMediaService();
 const postService = new PostService(
     models.User,
     models.Post,
@@ -21,7 +23,7 @@ const postService = new PostService(
     models.SavedPost,
     models.Block
 );
-const postController = new PostController(postService, notificationService);
+const postController = new PostController(postService, mediaService, notificationService);
 
 const loader = {};
 

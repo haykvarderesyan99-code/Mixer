@@ -1,7 +1,8 @@
 export class PostController {
-    constructor(service, notificationService = null) {
+    constructor(service, mediaService, notificationService = null) {
         this.notificationService = notificationService;
         this.service = service;
+        this.mediaService = mediaService;
 
         this.createNewPost = this.createNewPost.bind(this);
         this.getPostInfo = this.getPostInfo.bind(this);
@@ -41,16 +42,47 @@ export class PostController {
         return res.status(200).send({ posts, limit, offset, total });
     }
 
+    async getPostInfo(req, res) {
+        const { postId } = req.params;
+        const postInfo = await this.service.getPostInformation(postId);
+        if (!postInfo) {
+            return res.status(404).send({ message: 'Post not found.' });
+        }
+        return res.status(200).send({ postInfo });
+    }
+
     async createNewPost(req, res) {
         const { title, description, location, tags } = req.body;
         if (typeof title !== 'string' || !title.trim() || title.length > 255) {
             return res.status(400).send({ message: 'A post title (max 255 chars) is required.' });
         }
         const { id } = req.user;
-        const postImage = req.file ? req.file.filename : null;
+        const userToken = req.headers.authorization?.replace(/^Bearer\s+/i, "");
 
-        // Parse tags if it's a JSON string; reject malformed input instead of
-        // letting JSON.parse throw an unhandled 500.
+        let postImage = null;
+        let postImageUrl = null;
+        if (req.file && this.mediaService) {
+            try {
+                const uploadResult = await this.mediaService.upload({
+                    filePath: req.file.path,
+                    mimetype: req.file.mimetype,
+                    size: req.file.size,
+                    originalName: req.file.originalname,
+                    userId: req.supabaseUserId || req.user?.id,
+                    userToken,
+                });
+                // Store the permanent storage path as the canonical media
+                // reference (not an expiring signed URL). Return a short-lived
+                // signed URL alongside so the creator can display it immediately.
+                postImage = uploadResult.filename;
+                postImageUrl = uploadResult.url;
+            } catch (uploadError) {
+                return res.status(uploadError?.status ?? 502).send({
+                    message: uploadError?.message ?? 'Media upload failed.',
+                });
+            }
+        }
+
         let parsedTags = tags;
         if (tags !== undefined && tags !== null) {
             if (typeof tags === 'string') {
@@ -82,17 +114,12 @@ export class PostController {
             location
         );
         const postInfo = await this.service.findPost(newPost.id);
-
-        return res.status(201).send({ postInfo });
-    }
-
-    async getPostInfo(req, res) {
-        const { postId } = req.params;
-        const postInfo = await this.service.getPostInformation(postId);
-        if (!postInfo) {
-            return res.status(404).send({ message: 'Post not found.' });
+        // Return the cached signed URL (7-day expiry) for immediate display.
+        // Viewers can refresh via GET /posts/:postId/media/sign if expired.
+        if (postInfo && postImageUrl) {
+            postInfo = { ...postInfo, postImageUrl };
         }
-        return res.status(200).send({ postInfo });
+        return res.status(201).send({ postInfo });
     }
 
     async updatePost(req, res) {
@@ -100,39 +127,32 @@ export class PostController {
         if (title !== undefined && (typeof title !== 'string' || !title.trim() || title.length > 255)) {
             return res.status(400).send({ message: 'A post title (max 255 chars) is required.' });
         }
-        let parsedTags;
-        if (tags !== undefined) {
-            let candidate = tags;
-            if (typeof tags === 'string') {
-                if (tags.length > 8192) return res.status(400).send({ message: 'Tags are too large.' });
-                try { candidate = JSON.parse(tags); } catch {
-                    return res.status(400).send({ message: 'Tags must be a valid JSON array.' });
-                }
-            }
-            if (!Array.isArray(candidate) || candidate.length > 50) {
-                return res.status(400).send({ message: 'Tags must be an array with at most 50 entries.' });
-            }
-            if (candidate.some((tag) => typeof tag !== 'string' || tag.length > 64)) {
-                return res.status(400).send({ message: 'Each tag must be text no longer than 64 characters.' });
-            }
-            parsedTags = candidate;
+        const post = req.post ?? await this.service.findPost(req.params.postId);
+        if (!post) return res.status(404).send({ message: 'Post not found.' });
+        if (Number(post.authorId) !== Number(req.user.id)) {
+            return res.status(403).send({ message: 'You can only edit your own posts.' });
         }
         const updates = {};
-        if (title !== undefined) updates.title = title;
-        if (description !== undefined) updates.description = String(description).slice(0, 4096);
-        if (location !== undefined) updates.location = String(location).slice(0, 255);
-        if (parsedTags !== undefined) updates.tags = parsedTags;
-        if (Object.keys(updates).length === 0) {
-            return res.status(400).send({ message: 'No updatable fields supplied.' });
+        if (title !== undefined) updates.title = title.trim();
+        if (description !== undefined) updates.description = description;
+        if (location !== undefined) updates.location = location;
+        if (tags !== undefined) {
+            if (typeof tags === 'string') {
+                try { updates.tags = JSON.parse(tags); } catch { return res.status(400).send({ message: 'Tags must be a valid JSON array.' }); }
+            } else { updates.tags = tags; }
         }
-        await this.service.updatePost(req.post, updates);
-        const postInfo = await this.service.getPostInformation(req.post.id);
-        return res.status(200).send({ postInfo });
+        const updated = await this.service.updatePost(post, updates);
+        return res.status(200).send({ postInfo: updated });
     }
 
     async deletePost(req, res) {
-        await this.service.deletePost(req.post);
-        return res.status(200).send({ message: "Post deleted successfully" });
+        const post = req.post ?? await this.service.findPost(req.params.postId);
+        if (!post) return res.status(404).send({ message: 'Post not found.' });
+        if (Number(post.authorId) !== Number(req.user.id)) {
+            return res.status(403).send({ message: 'You can only delete your own posts.' });
+        }
+        await this.service.deletePost(post);
+        return res.status(200).send({ message: 'Post deleted.' });
     }
 
     async like(req, res) {
@@ -193,5 +213,39 @@ export class PostController {
         const { rows, count } = await this.service.findSavedPosts(req.user.id, { limit, offset });
         const posts = rows.map((row) => ({ ...row.post.toJSON(), savedAt: row.createdAt }));
         return res.status(200).send({ posts, limit, offset, total: count });
+    }
+
+    /**
+     * Re-sign media for a post so the owner can refresh an expired signed URL.
+     * Only the post author may re-sign; extracts the storage path from the
+     * stored signed URL (or uses it directly if it is already a raw path).
+     */
+    async reSignPostMedia(req, res) {
+        const { postId } = req.params;
+        const post = await this.service.getPostInformation(postId);
+        if (!post) return res.status(404).send({ message: "Post not found." });
+        if (Number(post.authorId) !== Number(req.user.id)) {
+            return res.status(403).send({ message: "You can only re-sign your own media." });
+        }
+        if (!post.postImage) {
+            return res.status(400).send({ message: "This post has no media." });
+        }
+        const userToken = req.headers.authorization?.replace(/^Bearer\s+/i, "");
+        // Extract the storage path from a Supabase signed URL, or use the value
+        // directly if it is already a raw storage path.
+        let path = post.postImage;
+        const signMatch = path.match(/\/object\/sign\/media\/(.+?)\?/);
+        if (signMatch) {
+            path = decodeURIComponent(signMatch[1]);
+        }
+        const expiresIn = Number.parseInt(req.query.expiresIn, 10) || 7 * 24 * 60 * 60;
+        try {
+            const signedUrl = await this.mediaService.signUrl({ path, expiresIn, userToken });
+            return res.status(200).send({ url: signedUrl, path });
+        } catch (signError) {
+            return res.status(signError?.status ?? 502).send({
+                message: signError?.message ?? "Failed to re-sign media URL.",
+            });
+        }
     }
 }
