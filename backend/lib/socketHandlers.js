@@ -6,7 +6,7 @@ import {
     pruneAndGetAuthorizedRecipients,
 } from "./socketRoomAuthorization.js";
 
-export function registerMixerSocketHandlers(io, { chatGateway }) {
+export function registerMixerSocketHandlers(io, { chatGateway, chatService }) {
     io.on("connection", (socket) => {
         let messageWindowStartedAt = Date.now();
         let messagesInWindow = 0;
@@ -113,6 +113,9 @@ export function registerMixerSocketHandlers(io, { chatGateway }) {
                     text: saved.content,
                     createdAt: saved.created_at,
                 };
+                // Delivery acknowledgement to the sender: message was persisted.
+                socket.emit("dm:message:sent", messagePayload);
+
                 const recipients = await pruneAndGetAuthorizedRecipients({
                     io,
                     chatGateway,
@@ -121,6 +124,11 @@ export function registerMixerSocketHandlers(io, { chatGateway }) {
                 });
                 recipients.forEach((recipient) => {
                     recipient.emit("dm:message:new", messagePayload);
+                    recipient.emit("dm:message:delivered", {
+                        messageId: saved.id,
+                        chatId: saved.chat_id,
+                        deliveredAt: new Date().toISOString(),
+                    });
                 });
             } catch {
                 socket.emit("dm:error", { message: "Failed to send message." });
@@ -151,7 +159,8 @@ export function registerMixerSocketHandlers(io, { chatGateway }) {
 
         // ---- Read receipt (Phase 3C) ----
         // Recipient acknowledges reading a message; peers get a server-derived
-        // receipt. Room membership is enforced server-side.
+        // receipt. Room membership is enforced server-side. The read marker is
+        // persisted to chat_members.lastReadAt for cross-device consistency.
         socket.on("dm:read", async (data) => {
             const chatId = parseSupabaseChatId(data?.chatId);
             if (!chatId) return;
@@ -169,6 +178,9 @@ export function registerMixerSocketHandlers(io, { chatGateway }) {
                 io, chatGateway, chatId, room, excludeSocketId: socket.id,
             });
             recipients.forEach((recipient) => recipient.emit("dm:read", payload));
+            // Read markers are persisted to Supabase chat_members.last_read_at by the
+            // client (PersistentChatWorkspace). The legacy SQLite chatService cannot
+            // match Supabase UUIDs, so no server-side SQLite write happens here.
         });
 
         // ---- Presence (Phase 3C) ----

@@ -1,3 +1,5 @@
+import { Op } from "sequelize";
+
 export class ChatService {
     constructor(
         chatModel,
@@ -5,6 +7,7 @@ export class ChatService {
         userModel,
         messageModel,
         followModel,
+        blockModel,
         SAFE_USER,
         sequelize
     ) {
@@ -13,6 +16,7 @@ export class ChatService {
         this.userModel = userModel;
         this.messageModel = messageModel;
         this.followModel = followModel;
+        this.blockModel = blockModel;
         this.SAFE_USER = SAFE_USER;
         this.sequelize = sequelize;
     }
@@ -68,7 +72,49 @@ export class ChatService {
             order: [["updatedAt", "DESC"]],
         });
 
-        return members.map((member) => member.chat);
+        // Block enforcement: drop chats whose partner is blocked in either direction.
+        const blockedIds = new Set(await this.getBlockedUserIds(userId));
+        const visible = [];
+        for (const member of members) {
+            const chat = member.chat;
+            if (!chat) continue;
+            const partnerMember = chat.members.find((m) => m.userId !== userId);
+            if (!partnerMember) continue;
+            if (blockedIds.has(partnerMember.userId)) continue;
+            visible.push(chat);
+        }
+
+        // Unread counts: messages created after the member's lastReadAt.
+        const chatsWithUnread = [];
+        for (const chat of visible) {
+            const memberRow = members.find((m) => m.chatId === chat.id);
+            const lastReadAt = memberRow?.lastReadAt || null;
+            const unreadCount = await this.messageModel.count({
+                where: {
+                    chatId: chat.id,
+                    ...(lastReadAt ? { createdAt: { [Op.gt]: lastReadAt } } : {}),
+                },
+            });
+            chatsWithUnread.push({ ...chat.toJSON ? chat.toJSON() : chat, unreadCount });
+        }
+
+        return chatsWithUnread;
+    }
+
+    /** Ids of users blocked in either direction relative to `userId`. */
+    async getBlockedUserIds(userId) {
+        if (!this.blockModel) return [];
+        const rows = await this.blockModel.findAll({
+            where: {
+                [Op.or]: [{ blockerId: userId }, { blockedId: userId }],
+            },
+            attributes: ["blockerId", "blockedId"],
+        });
+        const ids = new Set();
+        for (const row of rows) {
+            ids.add(row.blockerId === userId ? row.blockedId : row.blockerId);
+        }
+        return [...ids];
     }
 
     async isMember(chatId, userId) {
@@ -79,9 +125,14 @@ export class ChatService {
         return !!member;
     }
 
-    async getUserMessages(chatId) {
-        return this.messageModel.findAll({
+    async getUserMessages(chatId, userId, { limit = 50, offset = 0 } = {}) {
+        const isMember = await this.isMember(chatId, userId);
+        if (!isMember) return null;
+
+        const { rows, count } = await this.messageModel.findAndCountAll({
             where: { chatId },
+            limit,
+            offset,
             order: [["createdAt", "ASC"]],
             include: [
                 {
@@ -92,10 +143,14 @@ export class ChatService {
                 },
             ],
         });
+        return { messages: rows, total: count, limit, offset };
     }
 
     async createMessage(chatId, userId, text) {
         if (!text?.trim()) return null;
+
+        const isMember = await this.isMember(chatId, userId);
+        if (!isMember) return null;
 
         const sender = await this.userModel.findByPk(userId, {
             attributes: ["id", "deletedAt"],
@@ -215,6 +270,15 @@ export class ChatService {
     }
 
     async canMessageUser(from, to) {
+        // Blocked in either direction -> cannot message (privacy/blocking enforcement).
+        if (this.blockModel) {
+            const { Op } = await import("sequelize");
+            const blocked = await this.blockModel.findOne({
+                where: { [Op.or]: [{ blockerId: from, blockedId: to }, { blockerId: to, blockedId: from }] },
+            });
+            if (blocked) return false;
+        }
+
         const partner = await this.userModel.findByPk(to, {
             attributes: ["id", "isAccountPrivate", "deletedAt"],
             paranoid: false,
@@ -245,6 +309,7 @@ export class ChatService {
             { lastReadAt: new Date() },
             { where: { chatId, userId } }
         );
+        return await this.memberModel.findOne({ where: { chatId, userId } });
     }
 
     async cleanupChatsForDeletedUser(userId, transaction) {

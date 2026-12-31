@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from "react";
+import { useEffect, useRef, useCallback, useMemo } from "react";
 import { io, type Socket } from "socket.io-client";
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:4002";
@@ -146,6 +146,10 @@ export function useSocket({ token, onMessage, onError, onTyping, onRead, onPrese
 
   const isConnected = useCallback(() => socketRef.current?.connected ?? false, []);
 
-  return { joinChat, leaveChat, sendMessage, sendTyping, sendRead, subscribePresence, joinCall, leaveCall, sendCallSignal, isConnected };
+  return useMemo(() => ({
+    joinChat, leaveChat, sendMessage, sendTyping, sendRead, subscribePresence,
+    joinCall, leaveCall, sendCallSignal, isConnected,
+  }), [joinChat, leaveChat, sendMessage, sendTyping, sendRead, subscribePresence,
+    joinCall, leaveCall, sendCallSignal, isConnected]);
 }
 

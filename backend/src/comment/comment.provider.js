@@ -13,7 +13,9 @@ const commentService = new CommentService(
     models.Comment,
     models.CommentReaction,
     SAFE_USER,
-    models.Post
+    models.Post,
+    models.Follow,
+    models.Block
 );
 const commentController = new CommentController(commentService, models.User, SAFE_USER, new NotificationService(models.Notification, models.User, SAFE_USER));
 

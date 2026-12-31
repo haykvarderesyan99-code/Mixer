@@ -1,0 +1,23 @@
+HTTP/1.1 401 Unauthorized
+Vary: Origin
+Access-Control-Allow-Credentials: true
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Resource-Policy: cross-origin
+Origin-Agent-Cluster: ?1
+Referrer-Policy: no-referrer
+Strict-Transport-Security: max-age=31536000; includeSubDomains
+X-Content-Type-Options: nosniff
+X-DNS-Prefetch-Control: off
+X-Download-Options: noopen
+X-Frame-Options: SAMEORIGIN
+X-Permitted-Cross-Domain-Policies: none
+X-XSS-Protection: 0
+RateLimit-Policy: 120;w=60
+RateLimit: limit=120, remaining=119, reset=60
+Content-Type: application/json; charset=utf-8
+Content-Length: 27
+ETag: W/"1b-OTB0WjV/ub4RM7iikeBhQVBUCR0"
+Date: Fri, 25 Dec 2026 10:59:59 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+

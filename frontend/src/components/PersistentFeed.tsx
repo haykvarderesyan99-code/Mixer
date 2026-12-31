@@ -1,20 +1,29 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import {
   addPostComment,
   createPost,
   deletePost,
+  deletePostComment,
   getFeed,
   getPostComments,
   getPostLikes,
+  getSavedPosts,
+  savePost,
+  signPostMedia,
   togglePostLike,
+  unsavePost,
   updatePost,
   type ApiComment,
   type ApiPost,
   type FeedScope,
 } from "../api";
 import { useAuth } from "../lib/auth-context";
+import FollowButton from "./FollowButton";
 
 const PAGE_SIZE = 10;
+// Must not exceed the backend cap on GET /posts/saved (see savedPosts.test.js).
+const SAVED_PAGE_MAX = 50;
 
 function errorMessage(error: unknown, fallback: string): string {
   if (typeof error === "object" && error && "response" in error) {
@@ -30,10 +39,17 @@ function errorMessage(error: unknown, fallback: string): string {
  * ownership-aware edit/delete controls are all driven by real API responses.
  */
 export default function PersistentFeed() {
-  const { legacyUserId } = useAuth();
+  const {
+    legacyUserId,
+    legacyProvisioningStatus,
+    legacyProvisioningError,
+    retryLegacyProvisioning,
+  } = useAuth();
   const [posts, setPosts] = useState<ApiPost[]>([]);
   const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [feedLoading, setFeedLoading] = useState(false);
+  const [loadedForUser, setLoadedForUser] = useState<number | null>(null);
+  const [retryingProvisioning, setRetryingProvisioning] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -57,12 +73,23 @@ export default function PersistentFeed() {
   const [likes, setLikes] = useState<Record<number, { count: number; liked: boolean }>>({});
   const [likePending, setLikePending] = useState<Record<number, boolean>>({});
   const [likeError, setLikeError] = useState<string | null>(null);
+  // Persisted saved state driven by the canonical saved-posts API (not localStorage).
+  const [savedSet, setSavedSet] = useState<Set<number>>(new Set());
+  const [savedLoading, setSavedLoading] = useState<boolean>(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  // On-demand signed media URLs keyed by post id; never a raw storage path.
+  const [mediaUrls, setMediaUrls] = useState<Record<number, string>>({});
+  const [mediaPending, setMediaPending] = useState<Set<number>>(new Set());
+  const [mediaErrors, setMediaErrors] = useState<Record<number, string>>({});
+  // Tracks posts whose image failed to load and already spent their single
+  // automatic re-sign retry. Prevents infinite refresh loops on broken URLs.
+  const mediaRefreshUsed = useRef<Set<number>>(new Set());
 
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
 
   const loadLikesFor = useCallback(async (ids: number[], userId: number | null) => {
-    if (ids.length === 0) return;
+    if (ids.length === 0 || !alive.current) return;
     try {
       const entries = await Promise.all(
         ids.map(async (id) => {
@@ -84,8 +111,65 @@ export default function PersistentFeed() {
     }
   }, []);
 
+  const loadSaved = useCallback(async () => {
+    if (legacyUserId === null || legacyProvisioningStatus !== "ready") return;
+    try {
+      setSavedLoading(true);
+      // The server caps page size (SAVED_PAGE_MAX = 50) and reports the total.
+      // Page with the server's cap until every saved id is collected, so the
+      // saved state is complete. A failed page aborts the whole load instead of
+      // leaving a partial set that would show saved posts as unsaved.
+      const ids = new Set<number>();
+      let offset = 0;
+      for (;;) {
+        const page = await getSavedPosts(SAVED_PAGE_MAX, offset);
+        if (!alive.current) return;
+        for (const post of page.posts) ids.add(post.id);
+        offset += page.posts.length;
+        if (page.posts.length === 0 || offset >= page.total) break;
+      }
+      if (!alive.current) return;
+      setSavedSet(ids);
+    } catch {
+      // Saved state is non-critical; leave unknown rather than faking.
+    } finally {
+      if (alive.current) setSavedLoading(false);
+    }
+  }, [legacyUserId, legacyProvisioningStatus]);
+
+  const handleSave = useCallback(async (postId: number) => {
+    if (legacyUserId === null) return;
+    const wasSaved = savedSet.has(postId);
+    setSavedSet((prev) => {
+      const next = new Set(prev);
+      if (wasSaved) next.delete(postId); else next.add(postId);
+      return next;
+    });
+    try {
+      if (wasSaved) await unsavePost(postId); else await savePost(postId);
+      setSaveError(null);
+    } catch {
+      setSavedSet((prev) => {
+        const next = new Set(prev);
+        if (wasSaved) next.add(postId); else next.delete(postId);
+        return next;
+      });
+      setSaveError("Could not update saved state. Try again.");
+      setTimeout(() => setSaveError(null), 4000);
+    }
+  }, [savedSet, legacyUserId]);
+
+  const loading = feedLoading || (
+    legacyProvisioningStatus === "ready"
+    && legacyUserId !== null
+    && !error
+    && posts.length === 0
+    && loadedForUser !== legacyUserId
+  );
+
   const loadPage = useCallback(async (offset: number, replace: boolean, activeScope: FeedScope = scope) => {
-    if (replace) { setLoading(true); setError(null); }
+    if (!alive.current) return;
+    if (replace) { setFeedLoading(true); setError(null); }
     else { setLoadingMore(true); }
     try {
       const page = await getFeed(PAGE_SIZE, offset, activeScope);
@@ -97,22 +181,103 @@ export default function PersistentFeed() {
     } catch (err) {
       if (alive.current) setError(errorMessage(err, "Could not load the feed."));
     } finally {
-      if (alive.current) { setLoading(false); setLoadingMore(false); }
+      if (alive.current) {
+        setFeedLoading(false);
+        setLoadingMore(false);
+        // Mark the load as complete even when the feed is empty, so a successful
+        // empty response leaves the loading state and shows the empty state.
+        if (replace && legacyUserId !== null) setLoadedForUser(legacyUserId);
+      }
     }
   }, [scope, legacyUserId, loadLikesFor]);
 
   useEffect(() => {
-    // Only fetch once auth is ready: the interceptor needs a session.
-    if (legacyUserId === null) return;
-    let cancelled = false;
-    void (async () => {
-      await Promise.resolve();
-      if (!cancelled) void loadPage(0, true);
-    })();
-    return () => { cancelled = true; };
-  }, [legacyUserId, loadPage]);
+    // Only fetch after the backend has confirmed the Supabase identity mapping.
+    if (legacyUserId === null || legacyProvisioningStatus !== "ready") return;
+    void Promise.resolve().then(() => loadPage(0, true));
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadSaved();
+  }, [legacyUserId, legacyProvisioningStatus, loadPage, loadSaved]);
 
-  const refresh = () => void loadPage(0, true);
+  // Sign media on demand for posts that carry a storage path. Cached per post
+  // id to avoid repeated signing during rerenders; retries only after error.
+  useEffect(() => {
+    if (legacyUserId === null || legacyProvisioningStatus !== "ready") return;
+    const toSign = posts.filter(
+      (p) => p.postImage && !mediaUrls[p.id] && !mediaPending.has(p.id) && !mediaErrors[p.id],
+    );
+    if (toSign.length === 0) return;
+    let cancelled = false;
+    for (const post of toSign) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setMediaPending((prev) => new Set(prev).add(post.id));
+      void signPostMedia(post.id)
+        .then((url) => {
+          if (cancelled || !alive.current) return;
+          setMediaUrls((prev) => ({ ...prev, [post.id]: url }));
+        })
+        .catch((err) => {
+          if (cancelled || !alive.current) return;
+          setMediaErrors((prev) => ({
+            ...prev,
+            [post.id]: errorMessage(err, "Could not load image."),
+          }));
+        })
+        .finally(() => {
+          if (cancelled || !alive.current) return;
+          setMediaPending((prev) => {
+            const next = new Set(prev);
+            next.delete(post.id);
+            return next;
+          });
+        });
+    }
+    return () => { cancelled = true; };
+  }, [posts, legacyUserId, legacyProvisioningStatus, mediaUrls, mediaPending, mediaErrors]);
+
+  // Bounded image-load recovery: a failed <img> (e.g. an expired signed URL)
+  // triggers exactly one re-sign through the authorization-checked endpoint.
+  // A second failure surfaces an error state instead of looping.
+  const handleMediaError = useCallback((postId: number) => {
+    if (!alive.current) return;
+    const dropUrl = () => setMediaUrls((prev) => {
+      if (!(postId in prev)) return prev;
+      const next = { ...prev };
+      delete next[postId];
+      return next;
+    });
+    if (mediaRefreshUsed.current.has(postId)) {
+      dropUrl();
+      setMediaErrors((prev) => ({ ...prev, [postId]: "Could not load image." }));
+      return;
+    }
+    mediaRefreshUsed.current.add(postId);
+    // Removing the stale URL lets the signing effect request one fresh URL.
+    dropUrl();
+  }, []);
+
+  const retryMedia = useCallback((postId: number) => {
+    mediaRefreshUsed.current.delete(postId);
+    setMediaErrors((prev) => {
+      const rest = { ...prev };
+      delete rest[postId];
+      return rest;
+    });
+  }, []);
+
+  const refresh = () => {
+    if (legacyProvisioningStatus !== "ready" || legacyUserId === null) return;
+    void loadPage(0, true);
+  };
+
+  const retryLinking = async () => {
+    setRetryingProvisioning(true);
+    try {
+      await retryLegacyProvisioning();
+    } finally {
+      setRetryingProvisioning(false);
+    }
+  };
 
 
   const handleToggleLike = async (postId: number) => {
@@ -218,10 +383,63 @@ export default function PersistentFeed() {
     }
   };
 
+  // The server is authoritative: it rejects deletes of comments the viewer does
+  // not own. Only the local list is updated after the server confirms success.
+  const removeComment = async (postId: number, commentId: number) => {
+    setCommentError(null);
+    try {
+      await deletePostComment(postId, commentId);
+      if (alive.current) setComments((prev) => prev.filter((c) => c.id !== commentId));
+    } catch (err) {
+      if (alive.current) setCommentError(errorMessage(err, "Could not delete the comment."));
+    }
+  };
+
+  const isProvisioning = legacyProvisioningStatus === "idle" || legacyProvisioningStatus === "provisioning";
+  const provisionFailed = legacyProvisioningStatus === "failed" || legacyUserId === null;
+
+  if (isProvisioning) {
+    return (
+      <section
+        className="rounded-[32px] border border-white/10 bg-slate-950/80 p-6 shadow-2xl shadow-black/20"
+        role="status"
+        aria-live="polite"
+      >
+        <p className="text-sm text-slate-300">Checking your Mixer account…</p>
+        <p className="mt-1 text-xs text-slate-500">Authenticating your session and linking your account.</p>
+      </section>
+    );
+  }
+
+  if (provisionFailed) {
+    return (
+      <section
+        className="rounded-[32px] border border-white/10 bg-slate-950/80 p-6 shadow-2xl shadow-black/20"
+        role="alert"
+      >
+        <p className="text-sm text-rose-300">
+          {legacyProvisioningError ?? "Your account could not be linked to the Mixer API."}
+        </p>
+        <button
+          type="button"
+          onClick={() => void retryLinking()}
+          disabled={retryingProvisioning}
+          className="mt-3 rounded-full bg-indigo-500 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+        >
+          {retryingProvisioning ? "Retrying account link…" : "Retry account link"}
+        </button>
+      </section>
+    );
+  }
+
   if (loading && posts.length === 0) {
     return (
-      <section className="rounded-[32px] border border-white/10 bg-slate-950/80 p-6 shadow-2xl shadow-black/20">
-        <p className="text-sm text-slate-400">Loading your feed…</p>
+      <section
+        className="rounded-[32px] border border-white/10 bg-slate-950/80 p-6 shadow-2xl shadow-black/20"
+        role="status"
+        aria-live="polite"
+      >
+        <p className="text-sm text-slate-300">Account linked. Loading your feed…</p>
       </section>
     );
   }
@@ -293,7 +511,7 @@ export default function PersistentFeed() {
             <label className="cursor-pointer rounded-full border border-slate-700 px-4 py-2 text-sm text-slate-300 hover:border-pink-400">
               <input
                 type="file"
-                accept="image/*,video/*,audio/*"
+                accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,audio/mpeg,audio/wav,audio/ogg"
                 className="hidden"
                 onChange={(e) => setImageFile(e.target.files?.[0] ?? null)}
               />
@@ -327,7 +545,10 @@ export default function PersistentFeed() {
 
       {!error && posts.length === 0 && (
         <div className="rounded-[24px] border border-slate-800 bg-slate-900/70 p-6 text-sm text-slate-400">
-          No posts yet. Create the first one above.
+          <p>No posts yet. Create the first one above.</p>
+          <button type="button" onClick={refresh} className="mt-2 underline text-slate-300">
+            Refresh feed
+          </button>
         </div>
       )}
 
@@ -360,16 +581,40 @@ export default function PersistentFeed() {
                 <>
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <h3 className="text-lg font-semibold text-white">{post.title}</h3>
+                      <h3 className="text-lg font-semibold text-white">
+                        <Link to={`/post/${post.id}`} className="hover:underline">{post.title}</Link>
+                      </h3>
+                      {!mine && (
+                        <div className="mt-1 flex items-center gap-2 text-xs text-slate-400">
+                          <span>{post.author?.username ? `@${post.author.username}` : "Mixer user"}</span>
+                          <FollowButton targetLegacyId={post.authorId} viewerLegacyId={legacyUserId} />
+                        </div>
+                      )}
                       {post.description && <p className="mt-1 text-sm text-slate-300">{post.description}</p>}
-                      {post.postImage ? (
-                        <img
-                          src={post.postImage}
-                          alt={post.title}
-                          loading="lazy"
-                          className="mt-3 max-h-96 w-full rounded-2xl object-cover"
-                        />
-                      ) : null}
+{post.postImage ? (
+                          mediaUrls[post.id] ? (
+                            <img
+                              src={mediaUrls[post.id]}
+                              alt={post.title}
+                              loading="lazy"
+                              onError={() => handleMediaError(post.id)}
+                              className="mt-3 max-h-96 w-full rounded-2xl object-cover"
+                            />
+                          ) : mediaErrors[post.id] ? (
+                            <p role="alert" className="mt-3 text-xs text-rose-400">
+                              {mediaErrors[post.id]}
+                              <button
+                  type="button"
+                  onClick={() => retryMedia(post.id)}
+                  className="ml-2 underline"
+                              >
+                                Retry
+                              </button>
+                            </p>
+                          ) : (
+                            <div className="mt-3 h-48 w-full animate-pulse rounded-2xl bg-slate-800" aria-label="Loading image" />
+                   )
+                        ) : null}
                       {Array.isArray(post.tags) && post.tags.length > 0 && (
                         <p className="mt-2 text-xs text-indigo-300">{post.tags.map((t) => `#${t}`).join(" ")}</p>
                       )}
@@ -397,6 +642,18 @@ export default function PersistentFeed() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => void handleSave(post.id)}
+                  disabled={savedLoading || legacyUserId === null}
+                  aria-pressed={savedSet.has(post.id)}
+                  aria-label={savedSet.has(post.id) ? "Unsave post" : "Save post"}
+                  className={`text-xs font-semibold ${
+                    savedSet.has(post.id) ? "text-indigo-400" : "text-slate-400 hover:text-slate-200"
+                  } disabled:opacity-50`}
+                >
+                  {savedSet.has(post.id) ? "Saved" : "Save"}
+                </button>
+                <button
+                  type="button"
                   onClick={() => void toggleComments(post.id)}
                   className="text-xs font-semibold text-slate-400 hover:text-slate-200"
                 >
@@ -404,11 +661,17 @@ export default function PersistentFeed() {
                 </button>
               </div>
               {likeError && <p role="alert" className="mt-1 text-xs text-rose-400">{likeError}</p>}
+              {saveError && <p role="alert" className="mt-1 text-xs text-rose-400">{saveError}</p>}
               {commentsFor === post.id && (
                 <div className="mt-3 space-y-2 border-t border-slate-800 pt-3">
                   {comments.length === 0 && <p className="text-xs text-slate-500">No comments yet.</p>}
                   {comments.map((comment) => (
-                    <p key={comment.id} className="rounded-2xl bg-slate-900/80 px-3 py-2 text-sm text-slate-200">{comment.text}</p>
+                    <div key={comment.id} className="flex items-start justify-between gap-2 rounded-2xl bg-slate-900/80 px-3 py-2">
+                      <p className="text-sm text-slate-200">{comment.text}</p>
+                      {legacyUserId !== null && comment.userId === legacyUserId && (
+                        <button type="button" onClick={() => void removeComment(post.id, comment.id)} className="shrink-0 text-xs text-rose-300 underline">Delete</button>
+                      )}
+                    </div>
                   ))}
                   <form onSubmit={(e) => void submitComment(e, post.id)} className="flex gap-2">
                     <input

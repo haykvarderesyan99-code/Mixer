@@ -30,9 +30,11 @@ export class IdentityService {
         const normalized = parseSupabaseUserId(supabaseUuid);
         if (!normalized) return null;
 
+        // Suspended accounts (isSigninAllowed = false) do not resolve, so the
+        // authentication chain fails closed for them.
         return await this.userModel.findOne({
-            where: { supabase_id: normalized },
-            attributes: ["id", "username", "firstName", "lastName", "supabase_id"],
+            where: { supabase_id: normalized, isSigninAllowed: true },
+            attributes: ["id", "username", "firstName", "lastName", "supabase_id", "isAccountPrivate"],
         });
     }
 

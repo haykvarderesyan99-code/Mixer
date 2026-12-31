@@ -12,7 +12,7 @@ export default function AboutPage() {
       <section className="grid gap-6 lg:grid-cols-3">
         {[
           { title: "Premium identity", text: "Create glowing profiles, unique frames, and professional social presence with powerful customization." },
-          { title: "Smart communication", text: "Connect across phone, email, WhatsApp, Telegram, Instagram, and Discord with one click." },
+          { title: "Smart communication", text: "Message people directly, follow accounts you care about, and manage follow requests from one inbox." },
           { title: "AI-powered content", text: "Generate posts, rewrite captions, and create stories with intelligent assistant support." },
         ].map((item) => (
           <div key={item.title} className="rounded-[24px] border border-slate-800 bg-slate-900/80 p-6">

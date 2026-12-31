@@ -15,12 +15,12 @@ type PostCardProps = {
   content: string;
   media?: string;
   timestamp: string;
-  likes: number;
+  likes?: number;
   comments: Comment[];
   saved: boolean;
   onLike: (id: string) => void;
   onSave: (id: string) => void;
-  onShare: (id: string) => void;
+  onShare?: (id: string) => void;
 };
 
 export default function PostCard({
@@ -69,14 +69,16 @@ export default function PostCard({
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3 text-sm text-slate-400">
         <div className="flex flex-wrap items-center gap-3">
           <button type="button" onClick={() => onLike(id)} className="rounded-2xl border border-slate-700 px-3 py-2 transition hover:bg-rose-500/10 hover:text-rose-200">
-            ❤️ {likes}
+            ❤️ {likes ?? "—"}
           </button>
           <button type="button" onClick={() => setCommentOpen((prev) => !prev)} className="rounded-2xl border border-slate-700 px-3 py-2 transition hover:bg-sky-500/10 hover:text-sky-200">
             💬 {comments.length}
           </button>
-          <button type="button" onClick={() => onShare(id)} className="rounded-2xl border border-slate-700 px-3 py-2 transition hover:bg-emerald-500/10 hover:text-emerald-200">
-            🔁 Share
-          </button>
+          {onShare ? (
+            <button type="button" onClick={() => onShare(id)} className="rounded-2xl border border-slate-700 px-3 py-2 transition hover:bg-emerald-500/10 hover:text-emerald-200">
+              🔁 Share
+            </button>
+          ) : null}
         </div>
         <button type="button" onClick={() => onSave(id)} className={`rounded-2xl px-3 py-2 transition ${saved ? "bg-indigo-500 text-white shadow-lg shadow-indigo-500/20" : "border border-slate-700 text-slate-300 hover:bg-white/5"}`}>
           {saved ? "Saved" : "Save"}

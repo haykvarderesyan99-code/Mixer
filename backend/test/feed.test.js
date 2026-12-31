@@ -59,6 +59,7 @@ async function listen(app) {
 
 test("GET /posts returns a paginated persistent feed", async () => {
     const db = createDatabase();
+    let server;
     try {
         await db.sequelize.sync();
         const author = await db.User.create({ username: "feed-author", password: "", supabase_id: null });
@@ -71,7 +72,8 @@ test("GET /posts returns a paginated persistent feed", async () => {
             console.error("FEED_TEST_ERROR:", error.message);
             res.status(500).json({ message: "test error" });
         });
-        const { server, request } = await listen(app);
+        let request;
+        ({ server, request } = await listen(app));
 
         // Empty feed
         const empty = await request("/posts");
@@ -96,9 +98,46 @@ test("GET /posts returns a paginated persistent feed", async () => {
         // Invalid pagination is clamped, not crashed.
         const clamped = await request("/posts?limit=abc&offset=-5");
         assert.equal(clamped.status, 200);
-
-        await new Promise((resolve) => server.close(resolve));
     } finally {
+        if (server) await new Promise((resolve) => server.close(resolve));
+        await db.sequelize.close();
+        fs.rmSync(db.directory, { recursive: true, force: true });
+    }
+});
+
+test("GET /posts?scope=mine returns only the viewer's own posts with an exact total", async () => {
+    const db = createDatabase();
+    let server;
+    try {
+        await db.sequelize.sync();
+        const me = await db.User.create({ username: "mine-me", password: "" });
+        const other = await db.User.create({ username: "mine-other", password: "" });
+        const postService = new PostService(db.User, db.Post, db.Comment, db.PostReaction, db.CommentReaction, SAFE_USER);
+        const postController = new PostController(postService);
+        const app = express();
+        app.use((req, _res, next) => { req.user = { id: me.id }; next(); });
+        app.get("/posts", postController.getFeed);
+        let request;
+        ({ server, request } = await listen(app));
+
+        await postService.createPost("my post 1", "", me.id, null, [], null);
+        await postService.createPost("my post 2", "", me.id, null, [], null);
+        await postService.createPost("other post", "", other.id, null, [], null);
+
+        const mine = await request("/posts?scope=mine");
+        assert.equal(mine.status, 200);
+        assert.equal(mine.body.total, 2, "total must count only the viewer's posts");
+        const titles = mine.body.posts.map((p) => p.title);
+        assert.ok(titles.every((t) => t.startsWith("my post")), `unexpected posts: ${JSON.stringify(titles)}`);
+        assert.ok(!titles.includes("other post"), "other users' posts must not appear in scope=mine");
+
+        // Pagination applies within the viewer's own posts.
+        const page = await request("/posts?scope=mine&limit=1&offset=1");
+        assert.equal(page.status, 200);
+        assert.equal(page.body.posts.length, 1);
+        assert.equal(page.body.total, 2);
+    } finally {
+        if (server) await new Promise((resolve) => server.close(resolve));
         await db.sequelize.close();
         fs.rmSync(db.directory, { recursive: true, force: true });
     }
@@ -106,6 +145,7 @@ test("GET /posts returns a paginated persistent feed", async () => {
 
 test("GET /posts/:postId/comments returns comments for an existing post and 400 for bad ids", async () => {
     const db = createDatabase();
+    let server;
     try {
         await db.sequelize.sync();
         const author = await db.User.create({ username: "comment-author", password: "", supabase_id: null });
@@ -116,7 +156,8 @@ test("GET /posts/:postId/comments returns comments for an existing post and 400 
         const app = express();
         app.use((req, _res, next) => { req.user = { id: commenter.id }; next(); });
         app.get("/posts/:postId/comments", commentController.getAllComments);
-        const { server, request } = await listen(app);
+        let request;
+        ({ server, request } = await listen(app));
 
         const badId = await request("/posts/not-a-number/comments");
         assert.equal(badId.status, 400);
@@ -130,9 +171,8 @@ test("GET /posts/:postId/comments returns comments for an existing post and 400 
         assert.equal(afterCreate.status, 200);
         assert.equal(afterCreate.body.comments.length, 1);
         assert.equal(afterCreate.body.comments[0].text, "first");
-
-        await new Promise((resolve) => server.close(resolve));
     } finally {
+        if (server) await new Promise((resolve) => server.close(resolve));
         await db.sequelize.close();
         fs.rmSync(db.directory, { recursive: true, force: true });
     }
@@ -140,6 +180,7 @@ test("GET /posts/:postId/comments returns comments for an existing post and 400 
 
 test("POST /posts persists and GET /posts/:postId retrieves an individual post", async () => {
     const db = createDatabase();
+    let server;
     try {
         await db.sequelize.sync();
         const author = await db.User.create({ username: "single-author", password: "", supabase_id: null });
@@ -150,7 +191,8 @@ test("POST /posts persists and GET /posts/:postId retrieves an individual post",
         app.use((req, _res, next) => { req.user = { id: author.id }; next(); });
         app.post("/posts", postController.createNewPost);
         app.get("/posts/:postId", postController.getPostInfo);
-        const { server, request } = await listen(app);
+        let request;
+        ({ server, request } = await listen(app));
 
         const createRes = await new Promise((resolve, reject) => {
             const payload = JSON.stringify({ title: "single post", tags: [] });
@@ -175,9 +217,8 @@ test("POST /posts persists and GET /posts/:postId retrieves an individual post",
         assert.equal(single.status, 200);
         assert.equal(single.body.postInfo.title, "single post");
         assert.equal(single.body.postInfo.author.username, "single-author");
-
-        await new Promise((resolve) => server.close(resolve));
     } finally {
+        if (server) await new Promise((resolve) => server.close(resolve));
         await db.sequelize.close();
         fs.rmSync(db.directory, { recursive: true, force: true });
     }

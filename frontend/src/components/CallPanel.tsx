@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth-context";
 import { useSocket } from "../hooks/useSocket";
-import { getTurnServer } from "../api";
+import { getLiveKitToken, getTurnServer } from "../api";
 
 type CallPanelProps = {
   mode: "Voice" | "Video";
@@ -19,6 +19,7 @@ export default function CallPanel({ mode, room, contactName, onEnd }: CallPanelP
   const stream = useRef<MediaStream | null>(null);
   const sendOfferRef = useRef<(() => Promise<void>) | null>(null);
   const [status, setStatus] = useState("Checking camera and microphone...");
+  const [liveKitRoom, setLiveKitRoom] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(mode === "Voice");
   const { session } = useAuth();
@@ -88,9 +89,20 @@ export default function CallPanel({ mode, room, contactName, onEnd }: CallPanelP
         if (!cancelled) setStatus(`Ready for ${mode.toLowerCase()} call with ${contactName}`);
 
         if (token && UUID_PATTERN.test(room)) {
+          if (!cancelled) {
+            try {
+              const liveKit = await getLiveKitToken(room);
+              if (!cancelled) {
+                setLiveKitRoom(liveKit.room);
+                setStatus(`LiveKit room ready for ${mode.toLowerCase()} call with ${contactName}. Joining the configured room service is required on this device.`);
+              }
+            } catch {
+              // LiveKit is optional; retain the existing WebRTC signaling path.
+            }
+          }
           let iceServers: RTCIceServer[] = [{ urls: "stun:stun.l.google.com:19302" }];
           try {
-            const turn = await getTurnServer();
+            const turn = await getTurnServer(room);
             iceServers = turn.iceServers.map((s) => ({ urls: s.urls, username: s.username, credential: s.credential }));
           } catch {
             // Fall back to public STUN if TURN relay is not configured.
@@ -149,6 +161,7 @@ export default function CallPanel({ mode, room, contactName, onEnd }: CallPanelP
           <p className="text-xs uppercase tracking-[0.3em] text-emerald-300">{mode} call</p>
           <h2 className="mt-1 text-xl font-semibold text-white">{contactName}</h2>
           <p className="mt-1 text-sm text-slate-400">{status}</p>
+          {liveKitRoom ? <p className="mt-1 text-xs text-emerald-300">LiveKit room: {liveKitRoom}</p> : null}
         </div>
         <button type="button" onClick={endCall} className="rounded-full bg-rose-500 px-4 py-2 text-sm font-semibold text-white">End call</button>
       </div>

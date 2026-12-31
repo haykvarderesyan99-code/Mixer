@@ -8,13 +8,14 @@ import { FollowService } from "./follow.service.js";
 import { SAFE_USER } from "../../lib/attributes.js";
 import { requireLinkedSupabaseUser } from "../../middlewares/identityAuthentication.js";
 import { authService } from "../auth/auth.provider.js";
+import { identityService } from "../auth/identity.provider.js";
 
 const followService = new FollowService(models.User, models.Follow, SAFE_USER, models.Block);
 const followController = new FollowController(followService, new NotificationService(models.Notification, models.User, SAFE_USER));
 
 const loader = {};
 
-loader.services = { authService, followService };
+loader.services = { authService, followService, identityService };
 
 loader.controllers = { followController };
 

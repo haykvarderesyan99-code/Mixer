@@ -1,6 +1,7 @@
 import sqlite3 from "sqlite3";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { configureMigrationDatabase } from "./sqliteMigrationHelpers.js";
 
 /**
  * Additive, idempotent migration for persistent saved posts (Phase 3B).
@@ -11,6 +12,12 @@ export function applySavedPostsMigration(databasePath) {
     return new Promise((resolve, reject) => {
         const db = new sqlite3.Database(databasePath, (openError) => {
             if (openError) return reject(openError);
+            configureMigrationDatabase(db);
+            // Close the handle on every failure path so a failed migration never
+            // leaves an open SQLite connection behind.
+            const fail = (error) => {
+                db.close(() => reject(error));
+            };
             db.serialize(() => {
                 db.run(
                     `create table if not exists SavedPosts (
@@ -21,21 +28,21 @@ export function applySavedPostsMigration(databasePath) {
                         updatedAt datetime not null
                     )`,
                     (e1) => {
-                        if (e1) return reject(e1);
+                        if (e1) return fail(e1);
                         db.run(
                             "create unique index if not exists saved_posts_user_post_unique on SavedPosts(userId, postId)",
-                            (e2) => {
-                                if (e2) return reject(e2);
+                                (e2) => {
+                        if (e2) return fail(e2);
                                 db.run(
                                     "create index if not exists saved_posts_user_created_idx on SavedPosts(userId, createdAt)",
-                                    (e3) => {
-                                        db.close((ce) => {
+                                        (e3) => {
+                                            db.close((ce) => {
                                             if (e3) return reject(e3);
                                             if (ce) return reject(ce);
                                             resolve();
-                                        });
+            });
                                     },
-                                );
+                        );
                             },
                         );
                     },

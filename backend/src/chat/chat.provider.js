@@ -18,6 +18,7 @@ export const chatService = new ChatService(
     models.User,
     models.Message,
     models.Follow,
+    models.Block,
     SAFE_USER,
     sequelize
 );

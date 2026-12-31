@@ -11,6 +11,35 @@ export class FollowController {
         this.getFollowers = this.getFollowers.bind(this);
         this.getFollowing = this.getFollowing.bind(this);
         this.getStatus = this.getStatus.bind(this);
+        this.resolveTarget = this.resolveTarget.bind(this);
+    }
+
+    /**
+     * GET /follow/resolve/:supabaseUuid
+     * Resolve a Supabase UUID (from a directory/search result) to the legacy id the
+     * follow API needs. Returns only the minimum identity for a viewable target.
+     * Missing, malformed, unmapped, deleted, self and blocked targets all return the
+     * same 404 so the endpoint cannot be used to enumerate accounts or blocks.
+     */
+    async resolveTarget(req, res, identityService) {
+        const viewerId = req.user?.id;
+        const notFound = () => res.status(404).send({ message: "User not found." });
+        if (!viewerId) return res.status(401).send({ message: "Authentication is required." });
+        if (!identityService) return notFound();
+
+        const target = await identityService.resolveSupabaseUser(req.params.supabaseUuid);
+        if (!target || target.id === viewerId) return notFound();
+        if (await this.service.isBlockedEitherWay(viewerId, target.id)) return notFound();
+
+        const status = await this.service.getFollowStatus(viewerId, target.id);
+        const profile = await this.service.getUser(target.id);
+        if (!profile) return notFound();
+        return res.status(200).send({
+            legacyUserId: target.id,
+            username: profile.username ?? null,
+            isAccountPrivate: Boolean(profile.isAccountPrivate),
+            status,
+        });
     }
 
     async getRequests(req, res) {
@@ -40,6 +69,19 @@ export class FollowController {
         // Update the request to approved
         await this.service.updateRequest(id, { approved: true });
         
+        // Best-effort: tell the requester their follow request was accepted.
+        try {
+            if (this.notificationService && request.from) {
+         await this.notificationService.create({
+             userId: request.from,
+             actorId: userId,
+             type: "follow_accepted",
+             entityType: "user",
+             entityId: String(userId),
+                });
+            }
+        } catch { /* best effort */ }
+
         return res.status(200).send({ message: "Follow request accepted" });
     }
 

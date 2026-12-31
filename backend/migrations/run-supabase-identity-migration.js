@@ -2,11 +2,13 @@ import sqlite3 from "sqlite3";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { configureMigrationDatabase, isDuplicateColumnError } from "./sqliteMigrationHelpers.js";
 
 export function applySupabaseIdentityMigration(databasePath) {
     return new Promise((resolve, reject) => {
         const db = new sqlite3.Database(databasePath, (openError) => {
             if (openError) return reject(openError);
+            configureMigrationDatabase(db);
             db.all("pragma table_info(Users)", (tableError, columns) => {
                 if (tableError) return db.close(() => reject(tableError));
                 if (!columns?.length) return db.close(() => reject(new Error("Users table does not exist.")));
@@ -14,7 +16,9 @@ export function applySupabaseIdentityMigration(databasePath) {
                 const migration = (done) => {
                     if (columns.some((column) => column.name === "supabase_id")) return done();
                     db.run("alter table Users add column supabase_id varchar(255)", (alterError) => {
-                        if (alterError) return done(alterError);
+                        // A concurrent startup may have added the column
+                        // between the pragma check and this ALTER.
+                        if (alterError && !isDuplicateColumnError(alterError)) return done(alterError);
                         done();
                     });
                 };

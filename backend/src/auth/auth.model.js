@@ -63,6 +63,11 @@
                 unique: true,
                 comment: "Maps Supabase auth.users.id (UUID) to legacy numeric User.id. Nullable during transition; existing legacy users have NULL.",
             },
+            preferences: {
+                type: DataTypes.TEXT,
+                allowNull: true,
+                comment: "JSON-serialized user cross-device settings (appearance, notifications, etc.).",
+            },
         },
         {
             paranoid: true,

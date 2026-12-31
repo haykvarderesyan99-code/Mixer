@@ -91,6 +91,18 @@ test("notifications: ownership, pagination, mark-read, mark-all, dedupe, no self
             // carol sees none of alice's notifications
             assert.equal((await request("GET", "/", carol.id)).body.total, 0);
 
+            // Navigation contract: the recipient's list exposes the entity target
+            // and actor username the frontend uses to build /post/:id and
+            // /profile/:username destinations.
+            const all = (await request("GET", "/", alice.id)).body.notifications;
+            const commentNotification = all.find((n) => n.type === "comment");
+            assert.equal(commentNotification.entityType, "post");
+            assert.equal(commentNotification.entityId, "10");
+            assert.equal(commentNotification.actor?.username, "carol");
+            const systemNotification = all.find((n) => n.type === "system");
+            assert.equal(systemNotification.entityType, null);
+            assert.equal(systemNotification.actor, null);
+
             const first = list.body.notifications[0].id;
             // carol cannot mark alice's notification read
             assert.equal((await request("PATCH", `/${first}/read`, carol.id)).status, 404);

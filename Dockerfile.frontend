@@ -1,0 +1,16 @@
+# Mixer Frontend Dockerfile
+FROM node:20-alpine AS deps
+WORKDIR /app
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+
+FROM node:20-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+ENV VITE_API_URL=http://localhost:4002
+COPY --from=deps /app/node_modules ./node_modules
+COPY frontend/ ./frontend/
+WORKDIR /app/frontend
+RUN npm run build
+EXPOSE 5173
+CMD ["npm", "run", "preview"]

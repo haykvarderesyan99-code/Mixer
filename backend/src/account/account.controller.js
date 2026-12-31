@@ -12,23 +12,42 @@ export class AccountController {
     }
 
     async getUserInfo(req, res) {
-        const { username } = req.params;
-        const user = await this.service.findUser({ username });
-        
-        if (!user) {
+        const rawUsername = req.params.username;
+        const username = typeof rawUsername === "string" ? rawUsername.trim() : "";
+        if (!username || username.length > 64) {
             return res.status(404).send({ message: "User not found" });
         }
 
-        const currentUserId = req.user?.id;
-        // Blocking is enforced server-side: a blocked pair cannot view each
-        // other's profile (404 to avoid confirming existence).
-        if (currentUserId && (await this.service.isBlockedEitherWay(currentUserId, user.id))) {
+        const currentUserId = req.user?.id ?? null;
+
+        // Authorization runs in the data-access path: posts, follows and
+        // reactions are loaded only for viewers the service has authorized.
+        let result;
+        try {
+            result = await this.service.findPublicProfile(username, currentUserId);
+        } catch (error) {
+            console.error("Profile lookup failed.", { name: error instanceof Error ? error.name : "UnknownError" });
+            return res.status(503).send({ message: "Profile could not be loaded." });
+        }
+
+        // Unknown, deleted, suspended and blocked accounts share one 404 so
+        // existence is not disclosed.
+        if (result.visibility === "unavailable" || !result.user) {
             return res.status(404).send({ message: "User not found" });
         }
-        const relationship = await this.service.getRelationshipStatus(
-            currentUserId,
-            user.id
-        );
+        const user = result.user;
+
+        let relationship;
+        let counts;
+        try {
+            [relationship, counts] = await Promise.all([
+         this.service.getRelationshipStatus(currentUserId, user.id),
+         this.service.getProfileCounts(user.id),
+            ]);
+        } catch (error) {
+            console.error("Profile relationship lookup failed.", { name: error instanceof Error ? error.name : "UnknownError" });
+            return res.status(503).send({ message: "Profile could not be loaded." });
+        }
 
         const userObj = user.toJSON();
         if (userObj.posts && Array.isArray(userObj.posts)) {
@@ -46,13 +65,27 @@ export class AccountController {
         return res.status(200).send({
             user: userObj,
             ...relationship,
+            counts,
         });
     }
 
     async searchUsers(req, res) {
         const { text } = req.params;
-        const users = await this.service.findAllUsers(text);
-        return res.status(200).send({ users });
+        const rawLimit = Number.parseInt(req.query.limit, 10);
+        const rawOffset = Number.parseInt(req.query.offset, 10);
+        const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 50) : 20;
+        const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+        try {
+            const result = await this.service.findAllUsers(text, {
+                viewerId: req.user?.id ?? null,
+                limit,
+                offset,
+            });
+            return res.status(200).send({ users: result.rows, total: result.count, limit, offset });
+        } catch (error) {
+            console.error("User search failed.", { name: error instanceof Error ? error.name : "UnknownError" });
+            return res.status(503).send({ message: "User search could not be completed." });
+        }
     }
 
     async setAccountPrivacy(req, res) {
@@ -96,10 +129,35 @@ export class AccountController {
         return res.status(200).send({ theme });
     }
 
+    async getUserSettings(req, res) {
+        const { id } = req.user;
+        const preferences = await this.service.getPreferences(id);
+        return res.status(200).send({ preferences });
+    }
+
+    async updateUserSettings(req, res) {
+        const { id } = req.user;
+        const { preferences } = req.body;
+        if (!preferences || typeof preferences !== "object" || Array.isArray(preferences)) {
+            return res.status(400).send({ message: "Invalid preferences payload." });
+        }
+        await this.service.setPreferences(id, preferences);
+        return res.status(200).send({ preferences });
+    }
+
     async deleteAccount(req, res) {
         const userId = req.user?.id;
         if (userId === undefined) {
             return res.status(401).send({ message: "Unauthorized: no user context" });
+        }
+        // Prefer the transactional service path: it soft-deletes the user,
+        // removes follows and cleans up chats left with no surviving member.
+        if (typeof this.service.deleteUserAccount === "function") {
+            const deleted = await this.service.deleteUserAccount(userId);
+            if (!deleted) {
+                return res.status(404).send({ message: "User not found" });
+            }
+            return res.status(200).send({ message: "Account successfully deleted" });
         }
         const user = await this.service.findUser({ id: userId });
         if (!user) {

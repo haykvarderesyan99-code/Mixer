@@ -26,18 +26,21 @@ function mergeMessages(previous: Message[], incoming: Message[]) {
 export function useMessages({ chatId, userId, initialLimit = 50 }: UseMessagesOptions) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const currentChatId = useRef(chatId);
   const requestVersion = useRef(0);
+  const fetchMoreVersion = useRef(0);
 
   const fetchMessages = useCallback(
-    async (before?: MessageCursor) => {
+    async (before?: MessageCursor, options: { replace?: boolean } = {}) => {
       if (!chatId || !supabaseConfigured) return;
-      const version = ++requestVersion.current;
+      const version = before ? ++fetchMoreVersion.current : ++requestVersion.current;
       const requestedChatId = chatId;
-      setLoading(true);
+      if (before) setLoadingMore(true);
+      else setLoading(true);
       setError(null);
 
       try {
@@ -58,18 +61,21 @@ export function useMessages({ chatId, userId, initialLimit = 50 }: UseMessagesOp
 
         const { data, error: queryError } = await query;
         if (queryError) throw queryError;
-        if (version !== requestVersion.current || currentChatId.current !== requestedChatId) return;
+        const currentVersion = before ? fetchMoreVersion : requestVersion;
+        if (version !== currentVersion.current || currentChatId.current !== requestedChatId) return;
 
         const fetched = [...(data as Message[])].reverse();
-        setMessages((previous) => mergeMessages(previous, fetched));
-        setHasMore(fetched.length === initialLimit);
+        setMessages((previous) => options.replace && !before ? fetched : mergeMessages(previous, fetched));
+        if (!before) setHasMore(fetched.length === initialLimit);
+        if (before && fetched.length < initialLimit) setHasMore(false);
       } catch (err) {
-        if (version === requestVersion.current && currentChatId.current === requestedChatId) {
+        if (version === (before ? fetchMoreVersion : requestVersion).current && currentChatId.current === requestedChatId) {
           setError(err instanceof Error ? err.message : "Failed to load messages");
         }
       } finally {
-        if (version === requestVersion.current && currentChatId.current === requestedChatId) {
-          setLoading(false);
+        if (version === (before ? fetchMoreVersion : requestVersion).current && currentChatId.current === requestedChatId) {
+          if (before) setLoadingMore(false);
+          else setLoading(false);
         }
       }
     },
@@ -82,10 +88,10 @@ export function useMessages({ chatId, userId, initialLimit = 50 }: UseMessagesOp
   }, []);
 
   const loadMore = useCallback(() => {
-    if (!messages.length || !hasMore || loading) return;
+    if (!messages.length || !hasMore || loading || loadingMore) return;
     const oldest = messages[0];
     void fetchMessages({ created_at: oldest.created_at, id: oldest.id });
-  }, [fetchMessages, hasMore, loading, messages]);
+  }, [fetchMessages, hasMore, loading, loadingMore, messages]);
 
   const sendMessage = useCallback(
     async (rawContent: string) => {
@@ -96,6 +102,9 @@ export function useMessages({ chatId, userId, initialLimit = 50 }: UseMessagesOp
       if (!content) return null;
       if (content.length > 4096) {
         throw new Error("Messages must be 4096 characters or fewer.");
+      }
+      if (sending) {
+        throw new Error("A message is already being sent.");
       }
 
       setSending(true);
@@ -119,23 +128,25 @@ export function useMessages({ chatId, userId, initialLimit = 50 }: UseMessagesOp
         setSending(false);
       }
     },
-    [appendMessage, chatId, userId],
+    [appendMessage, chatId, sending, userId],
   );
 
   useEffect(() => {
     currentChatId.current = chatId;
     requestVersion.current += 1;
+    fetchMoreVersion.current += 1;
     const version = requestVersion.current;
     void Promise.resolve().then(() => {
       if (version !== requestVersion.current) return;
       setMessages([]);
       setHasMore(false);
+      setLoadingMore(false);
       setError(null);
       if (!chatId || !supabaseConfigured) {
         setLoading(false);
         return;
       }
-      void fetchMessages();
+      void fetchMessages(undefined, { replace: true });
     });
 
     if (!chatId || !supabaseConfigured) {
@@ -144,6 +155,7 @@ export function useMessages({ chatId, userId, initialLimit = 50 }: UseMessagesOp
       };
     }
 
+    let recovering = false;
     const channel = supabase
       .channel(`messages:${chatId}`)
       .on(
@@ -156,13 +168,33 @@ export function useMessages({ chatId, userId, initialLimit = 50 }: UseMessagesOp
         },
         (payload) => appendMessage(payload.new as Message),
       )
-      .subscribe();
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "messages",
+          filter: `chat_id=eq.${chatId}`,
+        },
+        (payload) => appendMessage(payload.new as Message),
+      )
+      .subscribe((status) => {
+        // Recover from a dropped websocket or server-side event replay by
+        // reconciling the persisted history when Realtime reconnects.
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          recovering = true;
+        } else if (status === "SUBSCRIBED" && recovering) {
+          recovering = false;
+          void fetchMessages(undefined, { replace: true });
+        }
+      });
 
     return () => {
       requestVersion.current += 1;
+      fetchMoreVersion.current += 1;
       void supabase.removeChannel(channel);
     };
   }, [appendMessage, chatId, fetchMessages, userId]);
 
-  return { messages, loading, sending, error, hasMore, loadMore, sendMessage, refetch: fetchMessages };
+  return { messages, loading, loadingMore, sending, error, hasMore, loadMore, sendMessage, refetch: fetchMessages };
 }

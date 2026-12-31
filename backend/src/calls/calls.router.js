@@ -4,6 +4,9 @@ import jwt from "jsonwebtoken";
 import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { requireSupabaseUser } from "../../middlewares/supabaseAuthentication.js";
+import { createSupabaseChatGateway } from "../../lib/supabaseChatAccess.js";
+import { createBlockedUserChecker } from "../../lib/chatBlocking.js";
+import models from "../../config/database/index.js";
 
 const CallRequestSchema = z.object({
     conversationId: z.string().uuid(),
@@ -18,21 +21,51 @@ export function createSupabaseMembershipChecker({
     supabaseUrl = process.env.SUPABASE_URL,
     publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY ?? process.env.SUPABASE_ANON_KEY,
     fetcher = fetch,
+    chatGateway = null,
 } = {}) {
+    if (chatGateway) {
+        return async ({ userId, conversationId, userToken }) => {
+            if (!userToken) return { configured: false, member: false };
+            try {
+                const member = await chatGateway.isMember({
+                    chatId: conversationId,
+                    userId,
+                    accessToken: userToken,
+                });
+                return { configured: true, member: Boolean(member) };
+            } catch (error) {
+                if (/not configured/i.test(error instanceof Error ? error.message : "")) {
+                    return { configured: false, member: false };
+                }
+                throw error;
+            }
+        };
+    }
+
     return async ({ userId, conversationId, userToken }) => {
         if (!supabaseUrl || !publishableKey || !userToken) return { configured: false, member: false };
         const base = supabaseUrl.replace(/\/$/, "");
-        const url = `${base}/rest/v1/chat_members?chat_id=eq.${encodeURIComponent(conversationId)}&user_id=eq.${encodeURIComponent(userId)}&select=user_id&limit=1`;
-        const response = await fetcher(url, {
-            headers: {
-                apikey: publishableKey,
-                Authorization: `Bearer ${userToken}`,
-                Accept: "application/json",
-            },
-            signal: AbortSignal.timeout(5000),
-        });
-        if (!response.ok) throw new Error(`Membership lookup failed (${response.status}).`);
-        const rows = await response.json();
+        const request = async (path) => {
+            const response = await fetcher(`${base}/rest/v1/${path}`, {
+                headers: {
+                    apikey: publishableKey,
+                    Authorization: `Bearer ${userToken}`,
+                    Accept: "application/json",
+                },
+                signal: AbortSignal.timeout(5000),
+            });
+            if (!response.ok) throw new Error(`Membership lookup failed (${response.status}).`);
+            return await response.json();
+        };
+        const chats = await request(`chats?id=eq.${encodeURIComponent(conversationId)}&select=direct_participant_low,direct_participant_high&limit=1`);
+        if (!Array.isArray(chats) || chats.length !== 1) return { configured: true, member: false };
+        const low = String(chats[0].direct_participant_low ?? "").toLowerCase();
+        const high = String(chats[0].direct_participant_high ?? "").toLowerCase();
+        const normalizedUser = String(userId ?? "").toLowerCase();
+        if (!/^[0-9a-f-]{36}$/.test(low) || !/^[0-9a-f-]{36}$/.test(high) || !/^[0-9a-f-]{36}$/.test(normalizedUser) || (normalizedUser !== low && normalizedUser !== high)) {
+            return { configured: true, member: false };
+        }
+        const rows = await request(`chat_members?chat_id=eq.${encodeURIComponent(conversationId)}&user_id=eq.${encodeURIComponent(normalizedUser)}&select=user_id&limit=1`);
         return { configured: true, member: Array.isArray(rows) && rows.length > 0 };
     };
 }
@@ -146,4 +179,9 @@ export function createCallsRouter({
     return router;
 }
 
-export const callsRouter = createCallsRouter();
+const defaultChatGateway = createSupabaseChatGateway({
+    isBlockedEitherWay: createBlockedUserChecker(models),
+});
+export const callsRouter = createCallsRouter({
+    checkMembership: createSupabaseMembershipChecker({ chatGateway: defaultChatGateway }),
+});

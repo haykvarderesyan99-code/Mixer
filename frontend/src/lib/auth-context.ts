@@ -14,6 +14,8 @@ export type AuthContextValue = {
    */
   legacyUserId: number | null;
   legacyProvisioningStatus: LegacyProvisioningStatus;
+  legacyProvisioningError: string | null;
+  retryLegacyProvisioning: () => Promise<void>;
   signOut: () => Promise<void>;
 };
 export const AuthContext = createContext<AuthContextValue | null>(null);

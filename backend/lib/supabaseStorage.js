@@ -14,8 +14,14 @@ import { readFile, unlink } from "node:fs/promises";
 const MEDIA_BUCKET = "media";
 const AVATARS_BUCKET = "avatars";
 const MAX_SIZE = 10 * 1024 * 1024; // 10 MB
-const DEFAULT_EXPIRES_IN = 60 * 60; // 1 hour
-const MAX_EXPIRES_IN = 7 * 24 * 60 * 60; // 7 days
+// Signed retrieval URLs are ephemeral bearer tokens: keep them short-lived
+// (5–15 minute default) and cap the maximum at seven days. Seven days matches
+// the upload-time signed URL stored on posts (postImageUrl) so any viewer can
+// display it without re-signing; the frontend refreshes expired URLs only
+// through an authenticated, authorization-checked endpoint.
+const MIN_EXPIRES_IN = 60; // 1 minute
+const DEFAULT_EXPIRES_IN = 10 * 60; // 10 minutes
+const MAX_EXPIRES_IN = 60 * 60 * 24 * 7; // 7 days
 
 const ALLOWED_MIME = new Map([
     ["image/jpeg", ".jpg"],
@@ -65,10 +71,11 @@ function signUrlEndpoint(baseUrl, bucket, objectPath) {
     return `${baseUrl}/storage/v1/object/sign/${bucket}/${encodePath(objectPath)}`;
 }
 
-function clampExpiresIn(value) {
+/** Clamp a requested signed-URL lifetime to [MIN, MAX]; invalid -> default. */
+export function clampSignedUrlExpiresIn(value) {
     const parsed = Number.parseInt(String(value ?? ""), 10);
     if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_EXPIRES_IN;
-    return Math.min(Math.max(parsed, 60), MAX_EXPIRES_IN);
+    return Math.min(Math.max(parsed, MIN_EXPIRES_IN), MAX_EXPIRES_IN);
 }
 
 function assertOwnedPath(objectPath, userId) {
@@ -78,7 +85,9 @@ function assertOwnedPath(objectPath, userId) {
         error.code = "invalid_media_path";
         throw error;
     }
-    if (userId && !objectPath.startsWith(`${userId}/`)) {
+    // Owner-only operations (sign/delete) fail closed when no owning identity
+    // is supplied: the per-user folder prefix must match the authenticated user.
+    if (typeof userId !== "string" || !userId.trim() || !objectPath.startsWith(`${userId}/`)) {
         const error = new Error("Media path is not owned by the caller.");
         error.status = 403;
         error.code = "media_path_forbidden";
@@ -138,9 +147,12 @@ export class SupabaseStorage {
                 error.code = "storage_upload_failed";
                 throw error;
             }
-            // A short-lived signed URL is returned for immediate display; durable
-            // references must store `path` and request a fresh signed URL later.
-            const signedUrl = await this.signUrl(fileName, DEFAULT_EXPIRES_IN, userId);
+            // The upload-time signed URL is stored on the post (postImageUrl) so
+            // any viewer can display it without re-signing against RLS-protected
+            // per-user folders. Use the seven-day maximum so it survives typical
+            // feed viewing sessions; the owner can re-sign via
+            // POST /posts/:postId/media/sign after expiry.
+            const signedUrl = await this.signUrl(fileName, MAX_EXPIRES_IN, userId);
             return {
                 url: signedUrl,
                 path: fileName,
@@ -171,7 +183,7 @@ export class SupabaseStorage {
                 ...storageHeaders(this.userToken, key),
                 "Content-Type": "application/json",
             },
-            body: JSON.stringify({ expiresIn: clampExpiresIn(expiresIn) }),
+            body: JSON.stringify({ expiresIn: clampSignedUrlExpiresIn(expiresIn) }),
         });
         if (!response.ok) {
             const error = new Error("Failed to create signed URL.");
@@ -191,11 +203,31 @@ export class SupabaseStorage {
         return `${baseUrl}/storage/v1${signed.startsWith("/") ? "" : "/"}${signed}`;
     }
 
+    async deleteObject(objectPath, userId = null) {
+        assertOwnedPath(objectPath, userId);
+        const { url: baseUrl, key } = config();
+        const response = await fetch(`${storageUrl(baseUrl, MEDIA_BUCKET, objectPath)}`, {
+            method: "DELETE",
+            headers: storageHeaders(this.userToken, key),
+        });
+        // Supabase returns 200 with an empty body or 404 when already absent;
+        // treat both as success for idempotent cleanup.
+        if (!response.ok && response.status !== 404) {
+            const error = new Error("Failed to delete media object.");
+            error.status = response.status === 401 || response.status === 403 ? 403 : 502;
+            error.code = "storage_delete_failed";
+            throw error;
+        }
+    }
+
     static buckets() {
         return { media: MEDIA_BUCKET, avatars: AVATARS_BUCKET };
     }
     static maxSize() {
         return MAX_SIZE;
+    }
+    static defaultExpiresIn() {
+        return DEFAULT_EXPIRES_IN;
     }
     static maxExpiresIn() {
         return MAX_EXPIRES_IN;

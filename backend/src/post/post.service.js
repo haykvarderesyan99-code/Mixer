@@ -24,12 +24,13 @@ export class PostService {
         this.SAFE_USER = SAFE_USER;
     }
 
-    async createPost(title, description, authorId, postImage, tags, location) {
+    async createPost(title, description, authorId, postImage, tags, location, postImageUrl = null) {
         return await this.postModel.create({
             title,
             description,
             authorId,
             postImage,
+            postImageUrl,
             tags,
             location,
         });
@@ -254,6 +255,26 @@ export class PostService {
     }
 
 
+    /**
+ * Feed scoped to a viewer with full visibility enforcement.
+ * Default scope returns the viewer's own posts plus posts from approved
+ * followers of the viewer; `following` scope returns posts from accounts the
+ * viewer follows. Private-author posts are included only for the owner or an
+ * approved follower; blocked authors are always excluded. All candidates are
+ * loaded, filtered, then paginated so the page slice and total stay exact.
+ */
+    async findFeedPosts(userId, { limit = 20, offset = 0, following = false, excludeAuthorIds = [] } = {}) {
+        const authorIds = following ? await this.findFollowingAuthorIds(userId) : null;
+        const candidates = authorIds
+            ? (await this.findPostsByAuthors({ authorIds, limit: 100000, offset: 0 })).rows
+            : await this.findPosts({ limit: 100000, offset: 0, excludeAuthorIds });
+        const visible = [];
+        for (const post of candidates) {
+            if (await this.canViewerAccessPost(userId, post)) visible.push(post);
+        }
+        return { rows: visible.slice(offset, offset + limit), count: visible.length };
+    }
+
     /** Ids of users blocked in either direction relative to `userId`. */
     async getBlockedUserIds(userId) {
         if (!this.blockModel) return [];
@@ -289,6 +310,59 @@ export class PostService {
         const existingIds = new Set(followed.map((u) => u.id));
         const blockedIds = new Set(await this.getBlockedUserIds(userId));
         return [userId, ...followingIds.filter((id) => existingIds.has(id) && !blockedIds.has(id))];
+    }
+
+    /**
+     * Search posts by title/description/tags, respecting privacy and blocks.
+     *
+     * Candidates are loaded and privacy-filtered BEFORE pagination so the page
+     * slice and total stay exact (a DB-level LIMIT would let inaccessible posts
+     * consume the page and hide accessible ones). `searchPattern` may be a raw
+     * query or a `%query%` pattern; wildcards are stripped from user input.
+     */
+    async searchPosts(searchPattern, viewerId, limit = 20, offset = 0) {
+        const raw = typeof searchPattern === "string"
+            ? searchPattern.replace(/^%+|%+$/g, "").replace(/[%_]/g, "").trim()
+            : "";
+        if (!raw) return { rows: [], count: 0 };
+
+        const pattern = `%${raw}%`;
+        const tagQuery = raw.replace(/^#/, "").trim();
+        const orClauses = [
+            { title: { [Op.like]: pattern } },
+            { description: { [Op.like]: pattern } },
+        ];
+        if (tagQuery) {
+            const sequelize = this.postModel.sequelize;
+            orClauses.push(
+                sequelize.where(
+                    sequelize.cast(sequelize.col("Post.tags"), "TEXT"),
+                    { [Op.like]: `%${tagQuery}%` }
+                )
+            );
+        }
+
+        const candidates = await this.postModel.findAll({
+            where: { [Op.or]: orClauses },
+            order: [["createdAt", "DESC"]],
+            include: [
+                {
+                    model: this.userModel,
+                    as: "author",
+                    attributes: this.SAFE_USER,
+                },
+            ],
+        });
+
+        // Privacy filter: fail closed. A post is visible iff the viewer can access it.
+        const visible = [];
+        for (const post of candidates) {
+            if (await this.canViewerAccessPost(viewerId, post)) {
+                visible.push(post);
+            }
+        }
+
+        return { rows: visible.slice(offset, offset + limit), count: visible.length };
     }
 
     async updatePost(post, updates) {

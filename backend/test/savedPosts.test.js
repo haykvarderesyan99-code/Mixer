@@ -173,3 +173,45 @@ test("saved posts: save, duplicate-safe, list, ownership, pagination, visibility
         fs.rmSync(db.directory, { recursive: true, force: true });
     }
 });
+
+test("saved posts: page size is clamped to 50 and every saved post is reachable by paging", async () => {
+    const db = await createDb();
+    const { server, request } = await listen(makeApp(db));
+    try {
+        const author = await db.User.create({ username: "author", password: "pw" });
+        const reader = await db.User.create({ username: "reader", password: "pw" });
+        const total = 60;
+        const savedIds = [];
+        for (let i = 0; i < total; i += 1) {
+            const post = await db.Post.create({ title: `p${i}`, authorId: author.id, tags: [] });
+            savedIds.push(post.id);
+            const saved = await request("POST", `/${post.id}/save`, reader.id);
+            assert.equal(saved.status, 200);
+        }
+
+        // Requests above the server cap are clamped to 50, and the response
+        // reports the effective limit so clients can page correctly.
+        const clamped = await request("GET", "/saved?limit=100&offset=0", reader.id);
+        assert.equal(clamped.status, 200);
+        assert.equal(clamped.body.limit, 50);
+        assert.equal(clamped.body.posts.length, 50);
+        assert.equal(clamped.body.total, total);
+
+        // Paging with the effective limit returns every saved post exactly once.
+        const seen = new Set();
+        for (let offset = 0; offset < total; offset += 50) {
+            const page = await request("GET", `/saved?limit=50&offset=${offset}`, reader.id);
+            assert.equal(page.status, 200);
+            for (const post of page.body.posts) {
+                assert.ok(!seen.has(post.id), "no post may appear on two pages");
+                seen.add(post.id);
+            }
+        }
+        assert.equal(seen.size, total);
+        for (const id of savedIds) assert.ok(seen.has(id), `saved post ${id} must be reachable`);
+    } finally {
+        await new Promise((resolve) => server.close(resolve));
+        await db.sequelize.close();
+        fs.rmSync(db.directory, { recursive: true, force: true });
+    }
+});

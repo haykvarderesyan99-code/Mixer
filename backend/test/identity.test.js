@@ -12,6 +12,8 @@ import { verifySocketToken } from "../lib/socketAuth.js";
 import jwt from "jsonwebtoken";
 
 const supabaseUuid = "10000000-0000-4000-8000-000000000001";
+const otherSupabaseUuid = "10000000-0000-4000-8000-000000000002";
+const chatUuid = "10000000-0000-4000-8000-000000000010";
 
 function createIsolatedDatabase() {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "mixer-identity-"));
@@ -329,6 +331,40 @@ test("Supabase chat gateway fails closed when membership lookup fails", async ()
         userId: supabaseUuid,
         accessToken: "valid-shaped-access-token",
     }), /503/);
+});
+
+test("Supabase chat gateway requires direct participant membership and checks mutual blocks", async () => {
+    const calls = [];
+    let blocked = false;
+    const gateway = createSupabaseChatGateway({
+        supabaseUrl: "https://mixer-test.supabase.co",
+        publishableKey: "publishable-test",
+        isBlockedEitherWay: async (users) => { calls.push({ block: users }); return blocked; },
+        fetcher: async (url) => {
+            calls.push({ url });
+            if (url.includes("/rest/v1/chats?")) {
+                return { ok: true, status: 200, json: async () => [{
+                    id: chatUuid,
+                    created_by: supabaseUuid,
+                    direct_participant_low: supabaseUuid,
+                    direct_participant_high: otherSupabaseUuid,
+                }] };
+            }
+            if (url.includes("/rest/v1/chat_members?")) {
+                const user = new URL(url).searchParams.get("user_id")?.replace(/^eq\./, "");
+                return { ok: true, status: 200, json: async () => ([supabaseUuid, otherSupabaseUuid].includes(user) ? [{ user_id: user }] : []) };
+            }
+            return { ok: false, status: 404, json: async () => ({}) };
+        },
+    });
+
+    assert.equal(await gateway.isMember({ chatId: chatUuid, userId: supabaseUuid, accessToken: "token" }), true);
+    assert.deepEqual(calls.at(-1), { block: { blockerUserId: supabaseUuid, blockedUserId: otherSupabaseUuid } });
+    assert.equal(await gateway.isMember({ chatId: chatUuid, userId: supabaseUuid, accessToken: "token" }), true);
+    blocked = true;
+    assert.equal(await gateway.isMember({ chatId: chatUuid, userId: supabaseUuid, accessToken: "token" }), false);
+    // A user outside the direct-participant pair is denied even with a stray membership row.
+    assert.equal(await gateway.isMember({ chatId: chatUuid, userId: "10000000-0000-4000-8000-000000000099", accessToken: "token" }), false);
 });
 
 test("Socket.IO verification does not accept legacy HS256 application credentials", async () => {

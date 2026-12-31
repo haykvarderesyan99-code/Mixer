@@ -18,6 +18,15 @@ export default function (sequelize, DataTypes) {
             type: DataTypes.STRING,
             defaultValue: "",
         },
+        // Legacy column: previously held a persisted signed URL. New writes keep
+        // it null — the canonical media reference is `postImage` (storage path)
+        // and signed URLs are emitted ephemerally by the authorization-checked
+        // media-sign endpoints (never persisted). Retained for schema compatibility.
+        postImageUrl: {
+            type: DataTypes.STRING,
+            defaultValue: null,
+            allowNull: true,
+        },
         tags: {
             type: DataTypes.JSON,
             defaultValue: [],

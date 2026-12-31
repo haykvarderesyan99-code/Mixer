@@ -18,8 +18,14 @@ export class ChatController {
 
     async getMessages(req, res) {
         const { chatId } = req.params;
-        const messages = await this.chatService.getUserMessages(chatId);
-        return res.status(200).send({ messages });
+        const { id } = req.user;
+        const rawLimit = Number.parseInt(req.query.limit, 10);
+        const rawOffset = Number.parseInt(req.query.offset, 10);
+        const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 100) : 50;
+        const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+        const result = await this.chatService.getUserMessages(chatId, id, { limit, offset });
+        if (result === null) return res.status(403).send({ message: "Forbidden" });
+        return res.status(200).send({ messages: result.messages, total: result.total, limit: result.limit, offset: result.offset });
     }
 
     async sendMessage(req, res) {
@@ -28,6 +34,7 @@ export class ChatController {
         const { text } = req.body;
 
         const message = await this.chatService.createMessage(chatId, id, text);
+        if (!message) return res.status(403).send({ message: "Forbidden" });
         return res.status(201).send({ message });
     }
 

@@ -1,6 +1,7 @@
 import sqlite3 from "sqlite3";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { configureMigrationDatabase } from "./sqliteMigrationHelpers.js";
 
 /**
  * Additive, idempotent migration for persistent notifications (Phase 4).
@@ -10,6 +11,7 @@ export function applyNotificationsMigration(databasePath) {
     return new Promise((resolve, reject) => {
         const db = new sqlite3.Database(databasePath, (openError) => {
             if (openError) return reject(openError);
+            configureMigrationDatabase(db);
             db.serialize(() => {
                 db.run(
                     `create table if not exists Notifications (
@@ -25,13 +27,13 @@ export function applyNotificationsMigration(databasePath) {
                         updatedAt datetime not null
                     )`,
                     (e1) => {
-                        if (e1) return reject(e1);
-                        db.run("create index if not exists notifications_user_created_idx on Notifications(userId, createdAt)", (e2) => {
-                            if (e2) return reject(e2);
-                            db.run("create index if not exists notifications_user_read_idx on Notifications(userId, readAt)", (e3) => {
-                                db.close((ce) => (e3 ? reject(e3) : ce ? reject(ce) : resolve()));
-                            });
-                        });
+            if (e1) return db.close(() => reject(e1));
+            db.run("create index if not exists notifications_user_created_idx on Notifications(userId, createdAt)", (e2) => {
+                    if (e2) return db.close(() => reject(e2));
+                    db.run("create index if not exists notifications_user_read_idx on Notifications(userId, readAt)", (e3) => {
+                        db.close((ce) => (e3 ? reject(e3) : ce ? reject(ce) : resolve()));
+                    });
+            });
                     },
                 );
             });

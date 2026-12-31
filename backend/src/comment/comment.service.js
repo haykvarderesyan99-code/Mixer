@@ -1,13 +1,57 @@
+import { Op } from "sequelize";
+
 export class CommentService {
-    constructor(userModel, commentModel, commentReactionModel, SAFE_USER, postModel) {
+    constructor(userModel, commentModel, commentReactionModel, SAFE_USER, postModel, followModel = null, blockModel = null) {
         this.userModel = userModel;
         this.commentModel = commentModel;
         this.commentReactionModel = commentReactionModel;
         this.SAFE_USER = SAFE_USER;
         this.postModel = postModel ?? null;
+        this.followModel = followModel;
+        this.blockModel = blockModel;
 
-        this.findPostComments = this.findPostComments.bind(this);
-        this.createComment = this.createComment.bind(this);
+        this.getBlockedUserIds = this.getBlockedUserIds.bind(this);
+        this.canViewerAccessPost = this.canViewerAccessPost.bind(this);
+        this.getPostForViewer = this.getPostForViewer.bind(this);
+    }
+
+    async getBlockedUserIds(userId) {
+        if (!this.blockModel) return [];
+        const viewerId = Number(userId);
+        if (!Number.isFinite(viewerId)) return [];
+        // Block rows store blockerId (who initiated the block) and blockedId
+        // (who was blocked). Either direction restricts visibility, so query
+        // both columns and map each row to the *other* party.
+        const rows = await this.blockModel.findAll({
+            where: { [Op.or]: [{ blockerId: viewerId }, { blockedId: viewerId }] },
+            attributes: ["blockerId", "blockedId"],
+        });
+        return rows.map((row) =>
+            Number(row.blockerId) === viewerId ? Number(row.blockedId) : Number(row.blockerId),
+        );
+    }
+
+    async canViewerAccessPost(userId, post) {
+        if (!post) return false;
+        if (Number(post.authorId) === Number(userId)) return true;
+        if (this.blockModel) {
+            if ((await this.getBlockedUserIds(userId)).includes(Number(post.authorId))) return false;
+        }
+        const author = await this.userModel.findByPk(post.authorId, { attributes: ["id", "isAccountPrivate"] });
+        if (!author) return false;
+        if (!author.isAccountPrivate) return true;
+        if (!this.followModel) return false;
+        const follow = await this.followModel.findOne({
+            where: { from: userId, to: post.authorId, approved: true },
+        });
+        return Boolean(follow);
+    }
+
+    async getPostForViewer(userId, postId) {
+        const post = await this.postModel?.findByPk(postId);
+        if (!post) return null;
+        if (!(await this.canViewerAccessPost(userId, post))) return null;
+        return post;
     }
 
     async findPostComments(postId, { includeReplies = false } = {}) {
@@ -103,6 +147,18 @@ export class CommentService {
         return await this.commentModel.findByPk(id);
     }
 
+    async findCommentReactions(commentId) {
+        return await this.commentReactionModel.findAll({
+            where: { commentId },
+            include: [
+                {
+                    model: this.userModel,
+                    as: "user",
+                    attributes: this.SAFE_USER,
+                },
+            ],
+        });
+    }
     async getCommentReaction(commentId, userId) {
         return await this.commentReactionModel.findOne({
             where: {

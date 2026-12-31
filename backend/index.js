@@ -15,7 +15,10 @@ import { createOriginPolicy } from "./lib/originPolicy.js";
 import helmet from "helmet";
 import { createSocketAuthMiddleware } from "./lib/socketAuth.js";
 import { createSupabaseChatGateway } from "./lib/supabaseChatAccess.js";
+import { createBlockedUserChecker } from "./lib/chatBlocking.js";
 import { registerMixerSocketHandlers } from "./lib/socketHandlers.js";
+import { runStartupMigrations } from "./migrations/run-startup-migrations.js";
+import { chatService } from "./src/chat/chat.provider.js";
 
 dotenv.config();
 
@@ -89,6 +92,20 @@ app.use("/api", swaggerUI.serve, swaggerUI.setup(bundledSpec));
 // Only creates tables if they don't exist
 await models.sequelize.sync();
 
+// Apply additive SQLite migrations (idempotent; safe to re-run). The ordered
+// list lives in migrations/run-startup-migrations.js so a fresh database and an
+// existing database end up with the same columns and indexes.
+const sqliteDbPath = path.join(__dirname, "data", process.env.DB_NAME || "database.sqlite");
+try {
+    await runStartupMigrations(sqliteDbPath);
+    console.log("SQLite migrations applied.");
+} catch (migrationError) {
+    // A required SQLite migration failure must prevent unsafe startup rather
+    // than silently serving a stale or incomplete schema.
+    await models.sequelize.close();
+    throw migrationError;
+}
+
 const server = http.createServer(app);
 
 const io = new Server(server, {
@@ -99,7 +116,10 @@ const io = new Server(server, {
 io.use(createSocketAuthMiddleware());
 
 registerMixerSocketHandlers(io, {
-    chatGateway: createSupabaseChatGateway(),
+    chatGateway: createSupabaseChatGateway({
+        isBlockedEitherWay: createBlockedUserChecker(models),
+    }),
+    chatService,
 });
 
 server.listen(port, "127.0.0.1", () => {

@@ -1,15 +1,37 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../lib/auth-context";
+import { API_BASE_URL } from "../api";
 
 export type AIHistory = { prompt: string; result: string; mode: string };
-type AIMode = "chat" | "caption" | "rewrite" | "summarize";
-type Message = { id: string; role: "user" | "assistant"; content: string; timestamp: string; model?: string };
-type ProviderModel = { id: string; provider: string; configured: boolean; contextWindow: number };
-type ProviderInfo = { provider: string; label: string; configured: boolean; models: ProviderModel[] };
+export type AIMode = "chat" | "caption" | "rewrite" | "summarize";
+type Message = { id: string; role: "user" | "assistant"; content: string; timestamp: string; model?: string; provider?: string; tokens?: number };
+type ProviderModel = { id: string; provider: string; configured: boolean; availability: string; contextWindow: number };
+type ProviderInfo = {
+  provider: string;
+  label: string;
+  configured: boolean;
+  status: string;
+  models: ProviderModel[];
+  envKey?: string;
+  remediation?: string | null;
+  activation?: { envKey: string; envFile: string; restartRequired: boolean; optionalEnvKeys?: string[] };
+};
 type Conversation = { id: number; title: string | null; mode: AIMode; model: string | null; provider: string | null };
-type AIAssistantPanelProps = { onGenerate?: (prompt: string, style: string, model: string) => void; history?: AIHistory[] };
+type AIAssistantPanelProps = { onGenerate?: (prompt: string, style: string, model: string) => void; history?: AIHistory[]; initialMode?: AIMode };
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:4002";
+function usageTotal(usage: unknown): number | null {
+  if (!usage || typeof usage !== "object") return null;
+  const u = usage as Record<string, unknown>;
+  if (typeof u.total_tokens === "number") return u.total_tokens;
+  if (typeof u.totalTokenCount === "number") return u.totalTokenCount;
+  const input = u.prompt_tokens ?? u.input_tokens ?? u.promptTokenCount;
+  const output = u.completion_tokens ?? u.output_tokens ?? u.candidatesTokenCount;
+  if (typeof input === "number" && typeof output === "number") return input + output;
+  return null;
+}
+
+const PROVIDER_CHECK_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const providerCheckCache = { data: null as ProviderInfo[] | null, timestamp: 0 };
 
 const MODES: Array<{ id: AIMode; label: string }> = [
   { id: "chat", label: "Chat" },
@@ -22,7 +44,7 @@ function nowTime() {
   return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPanelProps) {
+export default function AIAssistantPanel({ onGenerate, history, initialMode }: AIAssistantPanelProps) {
   const { session } = useAuth();
   const [mode, setMode] = useState<AIMode>("chat");
   const [messages, setMessages] = useState<Message[]>([]);
@@ -31,32 +53,73 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
-  const [selected, setSelected] = useState<string>(""); // "provider::model"
+  const [providersLoading, setProvidersLoading] = useState(false);
+  const [providersError, setProvidersError] = useState<string | null>(null);
+  const [provider, setProvider] = useState<string>(""); // "" = automatic backend selection
+  const [model, setModel] = useState<string>("");
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [conversationId, setConversationId] = useState<number | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [loadingConversation, setLoadingConversation] = useState(false);
+  const [fallbackInfo, setFallbackInfo] = useState<{ originalProvider: string; originalModel: string | undefined; actualProvider: string; actualModel: string } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const hasChosenRef = useRef(false);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  const loadModels = useCallback(async (token: string) => {
+  // Adjust the active mode during render when the AI Lab requests another tool
+  // (React's documented "adjust state when a prop changes" pattern; avoids an effect).
+  const [lastRequestedMode, setLastRequestedMode] = useState<AIMode | undefined>(initialMode);
+  if (initialMode !== undefined && initialMode !== lastRequestedMode) {
+    setLastRequestedMode(initialMode);
+    setMode(initialMode);
+  }
+
+  const loadModels = useCallback(async (token: string, force = false) => {
+    // Use cached provider check result if fresh and not forced.
+    if (!force && providerCheckCache.data && Date.now() - providerCheckCache.timestamp < PROVIDER_CHECK_CACHE_TTL_MS) {
+      setProviders(providerCheckCache.data);
+      setProvidersLoading(false);
+      setProvidersError(null);
+      if (!hasChosenRef.current) {
+        const firstAvailable = providerCheckCache.data.flatMap((p) => p.models).find((m) => m.availability === "available");
+        if (firstAvailable) {
+          setProvider(firstAvailable.provider);
+          setModel(firstAvailable.id);
+        }
+      }
+      return;
+    }
+    setProvidersLoading(true);
+    setProvidersError(null);
     try {
-      const response = await fetch(`${API_BASE_URL}/ai/models`, {
+      const response = await fetch(`${API_BASE_URL}/ai/models/check`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!response.ok) return;
+      if (response.status === 429) {
+        throw new Error("Provider availability check is rate limited. Please try again shortly.");
+      }
+      if (!response.ok) throw new Error(`Provider availability check failed (${response.status}).`);
       const data = (await response.json()) as { providers?: ProviderInfo[] };
       const list = data.providers ?? [];
       setProviders(list);
-      const firstConfigured = list.find((p) => p.configured)?.models[0];
-      if (firstConfigured) {
-        setSelected((prev) => prev || `${firstConfigured.provider}::${firstConfigured.id}`);
+      providerCheckCache.data = list;
+      providerCheckCache.timestamp = Date.now();
+      if (!hasChosenRef.current) {
+        const firstAvailable = list.flatMap((p) => p.models).find((m) => m.availability === "available");
+        if (firstAvailable) {
+          setProvider(firstAvailable.provider);
+          setModel(firstAvailable.id);
+        }
       }
-    } catch {
-      // Provider list is non-critical; the panel still reports errors on send.
+    } catch (loadError) {
+      setProvidersError(loadError instanceof Error ? loadError.message : "Provider availability could not be checked.");
+      setProviders([]);
+    } finally {
+      setProvidersLoading(false);
     }
   }, []);
 
@@ -85,7 +148,61 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
     return () => { cancelled = true; };
   }, [session?.access_token, loadModels, loadConversations]);
 
-  const configuredModels = providers.flatMap((p) => p.models.filter((m) => m.configured).map((m) => ({ ...m, label: p.label })));
+  // Providers with at least one verified-available model, grouped for the
+  // provider selector; the model selector is filtered by the selected provider.
+  const availableProviders = providers
+    .map((p) => ({ provider: p.provider, label: p.label, models: p.models.filter((m) => m.availability === "available") }))
+    .filter((p) => p.models.length > 0);
+  const selectedProviderModels = provider ? (availableProviders.find((p) => p.provider === provider)?.models ?? []) : [];
+
+  const loadConversation = useCallback(async (id: number) => {
+    if (!session?.access_token) return;
+    setLoadingConversation(true);
+    setError(null);
+    try {
+      const response = await fetch(`${API_BASE_URL}/ai/conversations/${id}`, {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      if (!response.ok) throw new Error("Could not load this conversation.");
+      const data = (await response.json()) as {
+        conversation: Conversation;
+        messages: Array<{ id: number; role: "user" | "assistant"; content: string; createdAt: string; tokenCount?: number | null }>;
+      };
+      setConversationId(id);
+      setMode(data.conversation.mode);
+      setMessages(data.messages.map((message) => ({
+        id: String(message.id),
+        role: message.role,
+        content: message.content,
+        timestamp: new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        tokens: typeof message.tokenCount === "number" ? message.tokenCount : undefined,
+      })));
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : "Could not load conversation.");
+    } finally {
+      setLoadingConversation(false);
+    }
+  }, [session?.access_token]);
+
+  const deleteConversation = useCallback(async (id: number) => {
+    if (!session?.access_token) return;
+    setError(null);
+    try {
+      const response = await fetch(`${API_BASE_URL}/ai/conversations/${id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      if (!response.ok) throw new Error("Could not delete this conversation.");
+      setConversations((list) => list.filter((item) => item.id !== id));
+      setConversationId((current) => {
+        if (current !== id) return current;
+        setMessages([]);
+        return null;
+      });
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : "Could not delete conversation.");
+    }
+  }, [session?.access_token]);
 
   const send = async (overrideMessages?: Message[]) => {
     const userText = input.trim();
@@ -104,16 +221,23 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
     }
     setError(null);
     setLoading(true);
+    setFallbackInfo(null);
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const [provider, model] = selected ? selected.split("::") : [undefined, undefined];
       let activeConversationId = conversationId;
+      if (provider && !model) {
+        throw new Error("Select a model for the selected provider.");
+      }
       if (!activeConversationId) {
         const created = await fetch(`${API_BASE_URL}/ai/conversations`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
-          body: JSON.stringify({ mode, provider, model, title: userMsg?.content.slice(0, 60) ?? "New conversation" }),
+          body: JSON.stringify({
+            mode,
+            title: userMsg?.content.slice(0, 60) ?? "New conversation",
+            ...(provider ? { provider, model } : {}),
+          }),
           signal: controller.signal,
         });
         if (!created.ok) throw new Error("Could not create a saved AI conversation.");
@@ -128,7 +252,12 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
         mode,
         tone,
       };
-      if (provider && model) { payload.provider = provider; payload.model = model; }
+      if (provider) {
+        // Provider and model are a validated pair on the backend; automatic mode
+        // (provider === "") omits both and reports the engine actually used.
+        payload.provider = provider;
+        payload.model = model;
+      }
       const response = await fetch(`${API_BASE_URL}/ai/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
@@ -146,11 +275,12 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
       let fullResponse = "";
       let source = "AI";
       let responseModel: string | undefined;
+      let responseUsage: number | null = null;
       let completed = false;
       const processEvent = (event: string) => {
         const dataLine = event.split(/\r?\n/).find((line) => line.startsWith("data:"));
         if (!dataLine) return;
-        const eventData = JSON.parse(dataLine.slice(5).trim()) as { delta?: string; error?: string; done?: boolean; source?: string; model?: string };
+        const eventData = JSON.parse(dataLine.slice(5).trim()) as { delta?: string; error?: string; done?: boolean; source?: string; model?: string; usage?: unknown; fallback?: { used: boolean; originalProvider: string; originalModel?: string; actualProvider: string; actualModel: string } };
         if (eventData.error) throw new Error(eventData.error);
         if (eventData.delta) {
           fullResponse += eventData.delta;
@@ -162,6 +292,15 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
           completed = true;
           source = eventData.source ?? source;
           responseModel = eventData.model;
+          responseUsage = usageTotal(eventData.usage);
+          if (eventData.fallback?.used) {
+            setFallbackInfo({
+              originalProvider: eventData.fallback.originalProvider,
+              originalModel: eventData.fallback.originalModel,
+              actualProvider: eventData.fallback.actualProvider,
+              actualModel: eventData.fallback.actualModel,
+            });
+          }
         }
       };
       for (;;) {
@@ -175,7 +314,13 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
       if (buffer.trim()) processEvent(buffer);
       if (!completed || !fullResponse.trim()) throw new Error("The AI service returned an incomplete response.");
       setMessages((current) => current.map((message) => message.id === assistantId
-        ? { ...message, content: fullResponse, model: responseModel ?? source }
+        ? {
+            ...message,
+            content: fullResponse,
+            model: responseModel ?? source,
+            provider: source,
+            tokens: responseUsage ?? undefined,
+          }
         : message));
       await loadConversations(session.access_token);
       if (onGenerate) onGenerate(next.at(-1)?.content ?? "", mode.toUpperCase(), source);
@@ -223,32 +368,67 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
         <span className="rounded-full bg-indigo-500/10 border border-indigo-400/30 px-3 py-1 text-xs text-indigo-300">Server-Secured</span>
       </div>
 
-      {configuredModels.length === 0 && (
-        <p role="status" className="mb-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-          No AI provider is configured on the server. Add a provider API key (server-side env) to enable generation.
+      {providersLoading && (
+        <p role="status" className="mb-3 rounded-2xl border border-indigo-500/30 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-200">
+          Checking configured providers and model access…
         </p>
+      )}
+      {providersError && (
+        <p role="alert" className="mb-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+          {providersError}
+        </p>
+      )}
+      {!providersLoading && !providersError && availableProviders.length === 0 && (
+        <p role="status" className="mb-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          No configured provider has verified access to a registered model yet. Unverified providers are not selectable.
+        </p>
+      )}
+      {!providersLoading && providers.length > 0 && (
+        <ul aria-label="Provider availability" className="mb-3 flex flex-wrap gap-2">
+          {providers.map((provider) => (
+            <li
+              key={provider.provider}
+              title={provider.remediation ?? undefined}
+              className={`rounded-full border px-3 py-1 text-[11px] ${provider.remediation ? "border-amber-500/40 text-amber-200" : "border-slate-700 text-slate-300"}`}
+            >
+              {provider.label}: {provider.status.replaceAll("_", " ")}
+            </li>
+          ))}
+        </ul>
+      )}
+      {!providersLoading && !providersError && providers.some((p) => p.remediation) && (
+        <div className="mb-3 rounded-2xl border border-slate-700 bg-slate-900/60 px-3 py-2">
+          <p className="mb-1 text-[11px] font-semibold text-slate-300">How to activate a provider</p>
+          <ul className="space-y-1">
+            {providers.filter((p) => p.remediation).map((p) => (
+              <li key={`remediation-${p.provider}`} className="text-[11px] text-slate-400">
+          <span className="font-medium text-slate-300">{p.label}:</span> {p.remediation}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1 text-[10px] text-slate-500">
+            Credentials stay on the backend; adding one to backend/.env and restarting activates that provider without code changes.
+          </p>
+        </div>
+      )}
+      {session?.access_token && (
+        <button
+          type="button"
+          disabled={providersLoading}
+          onClick={() => void loadModels(session.access_token, true)}
+          className="mb-3 rounded-xl border border-slate-700 px-3 py-1.5 text-[11px] text-slate-300 disabled:opacity-50"
+        >
+          Re-check providers
+        </button>
       )}
 
       <div className="mb-3 flex-wrap items-center gap-2">
         <label className="sr-only" htmlFor="ai-conversation-select">Saved conversation</label>
-        <select id="ai-conversation-select" value={conversationId ?? ""} disabled={loading}
+        <select id="ai-conversation-select" value={conversationId ?? ""} disabled={loading || loadingConversation}
           onChange={(event) => {
             const id = Number(event.target.value);
             if (!id) { setConversationId(null); setMessages([]); return; }
-            const token = session?.access_token;
-            if (!token) return;
-            void fetch(`${API_BASE_URL}/ai/conversations/${id}`, { headers: { Authorization: `Bearer ${token}` } })
-              .then(async (response) => {
-                if (!response.ok) throw new Error("Could not load this conversation.");
-                const data = await response.json() as { messages: Array<{ id: number; role: "user" | "assistant"; content: string; createdAt: string }> };
-                setConversationId(id);
-                setMessages(data.messages.map((message) => ({
-                  id: String(message.id), role: message.role, content: message.content,
-                  timestamp: new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-                })));
-                setError(null);
-              })
-              .catch((loadError: unknown) => setError(loadError instanceof Error ? loadError.message : "Could not load conversation."));
+          void loadConversation(id);
           }}
           className="min-w-0 flex-1 rounded-xl border-slate-700 bg-slate-900/80 px-3 py-2 text-xs text-slate-200">
           <option value="">New conversation</option>
@@ -256,9 +436,14 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
             <option key={conversation.id} value={conversation.id}>{conversation.title || `Conversation ${conversation.id}`}</option>
           ))}
         </select>
-        <button type="button" disabled={loading} onClick={() => { setConversationId(null); setMessages([]); setError(null); }}
+        <button type="button" disabled={loading || loadingConversation} onClick={() => { setConversationId(null); setMessages([]); setError(null); }}
           className="rounded-xl border-slate-700 px-3 py-2 text-xs text-slate-300 disabled:opacity-50">New</button>
+        {conversationId !== null && (
+          <button type="button" disabled={loading || loadingConversation} onClick={() => void deleteConversation(conversationId)}
+            className="rounded-xl border-rose-500/40 px-3 py-2 text-xs text-rose-300 disabled:opacity-50">Delete</button>
+        )}
       </div>
+      {loadingConversation && <p className="mb-2 text-xs text-slate-400" role="status">Loading saved conversation…</p>}
 
       <div className="flex flex-wrap gap-2 mb-3">
         {MODES.map((m) => (
@@ -269,16 +454,50 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
         ))}
       </div>
 
-      {configuredModels.length > 0 && (
-        <label className="mb-3 block text-xs text-slate-400" htmlFor="ai-model-select">
-          Model
-          <select id="ai-model-select" value={selected} onChange={(e) => setSelected(e.target.value)}
-            className="mt-1 w-full rounded-2xl border border-slate-700 bg-slate-900/80 px-3 py-2 text-sm text-white">
-            {configuredModels.map((m) => (
-              <option key={`${m.provider}::${m.id}`} value={`${m.provider}::${m.id}`}>{m.label} — {m.id}</option>
-            ))}
-          </select>
-        </label>
+      {availableProviders.length > 0 && (
+        <div className="mb-3 space-y-2">
+          <label className="block text-xs text-slate-400" htmlFor="ai-provider-select">
+            Provider
+            <select id="ai-provider-select" value={provider} onChange={(event) => {
+              hasChosenRef.current = true;
+              const nextProvider = event.target.value;
+              setProvider(nextProvider);
+              // A provider requires a model; default to its first verified model.
+              const firstModel = nextProvider
+         ? (availableProviders.find((p) => p.provider === nextProvider)?.models[0]?.id ?? "")
+         : "";
+              setModel(firstModel);
+            }}
+              className="mt-1 w-full rounded-2xl border border-slate-700 bg-slate-900/80 px-3 py-2 text-sm text-white">
+              <option value="">Automatic (backend picks)</option>
+              {availableProviders.map((p) => (
+                <option key={p.provider} value={p.provider}>{p.label}</option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-xs text-slate-400" htmlFor="ai-model-select">
+            Model
+            <select id="ai-model-select" value={model} disabled={!provider}
+              onChange={(event) => { hasChosenRef.current = true; setModel(event.target.value); }}
+              className="mt-1 w-full rounded-2xl border border-slate-700 bg-slate-900/80 px-3 py-2 text-sm text-white disabled:opacity-50">
+              {provider ? (
+                <>
+                  <option value="">Select a model…</option>
+                  {selectedProviderModels.map((m) => (
+                    <option key={`${provider}::${m.id}`} value={m.id}>{m.id}</option>
+                  ))}
+                </>
+              ) : (
+                <option value="">Automatic selection</option>
+              )}
+            </select>
+          </label>
+          {provider === "" && (
+            <p className="text-[11px] text-slate-500">
+              Automatic mode routes to a configured eligible provider and reports the engine used in each reply.
+            </p>
+          )}
+        </div>
       )}
 
       {mode === "rewrite" && (
@@ -305,7 +524,7 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
               <div className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${m.role === "user" ? "bg-indigo-500/20 text-indigo-100" : "bg-slate-800 text-slate-100"}`}>
                 <p className="whitespace-pre-wrap">{m.content}</p>
                 <div className="mt-1 flex items-center gap-2 text-[10px] text-slate-400">
-                  <span>{m.timestamp}{m.model ? ` · ${m.model}` : ""}</span>
+           <span>{m.timestamp}{m.provider ? ` · ${m.provider}` : ""}{m.model ? ` · ${m.model}` : ""}{typeof m.tokens === "number" ? ` · ${m.tokens} tokens` : ""}</span>
                   {m.role === "assistant" && (
                     <button type="button" onClick={() => void copy(m)} className="underline">{copiedId === m.id ? "Copied" : "Copy"}</button>
                   )}
@@ -317,6 +536,11 @@ export default function AIAssistantPanel({ onGenerate, history }: AIAssistantPan
         <div ref={bottomRef} />
       </div>
 
+      {fallbackInfo && (
+        <p role="status" className="mb-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          Fallback: the {fallbackInfo.originalProvider} provider was unavailable, so the reply came from {fallbackInfo.actualProvider} instead.
+        </p>
+      )}
       {error && (
         <p role="alert" className="mb-2 text-xs text-rose-400">
           {error}

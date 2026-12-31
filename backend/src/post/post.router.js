@@ -11,6 +11,7 @@ const { deletePostValidator, updatePostValidator, likeValidator } = init.validat
 postRouter.use(isAuthenticated);
 
 postRouter.get("/", postController.getFeed);
+postRouter.get("/search/:query", postController.searchPosts);
 postRouter.post(
     "/",
     mediaUpload.single("image"),
@@ -23,6 +24,6 @@ postRouter.get("/saved", postController.getSavedPosts);
 postRouter.post("/:postId/save", postController.savePost);
 postRouter.delete("/:postId/save", postController.unsavePost);
 postRouter.get("/:postId", postController.getPostInfo);
-postRouter.get("/:postId/media/sign", postController.reSignPostMedia);
+postRouter.get("/:postId/media/sign", postController.signPostMedia);
 postRouter.patch("/:postId", updatePostValidator, postController.updatePost);
 postRouter.delete("/:postId", deletePostValidator, postController.deletePost);

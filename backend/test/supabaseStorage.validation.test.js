@@ -1,136 +1,146 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { SupabaseStorage, clampSignedUrlExpiresIn } from "../lib/supabaseStorage.js";
 
 /**
- * Unit tests for Supabase Storage validation logic.
- * These tests do not contact Supabase — they verify MIME type validation,
- * size limits, and path construction in isolation.
+ * Unit tests for the real Supabase Storage module (no network): MIME/size
+ * validation, signed-URL lifetime clamping, path ownership checks and request
+ * construction. `fetch` is mocked; no Supabase project is contacted.
  */
 
-const MAX_SIZE = 10 * 1024 * 1024; // 10 MB
-
-const ALLOWED_MIME = new Map([
-    ["image/jpeg", ".jpg"],
-    ["image/png", ".png"],
-    ["image/webp", ".webp"],
-    ["image/gif", ".gif"],
-    ["video/mp4", ".mp4"],
-    ["video/webm", ".webm"],
-    ["audio/mpeg", ".mp3"],
-    ["audio/wav", ".wav"],
-    ["audio/ogg", ".ogg"],
-]);
-
-function validateFile({ mimetype, size }) {
-    if (!mimetype) {
-        const error = new Error("No file provided.");
-        error.status = 400;
-        throw error;
-    }
-    if (size > MAX_SIZE) {
-        const error = new Error("File too large.");
-        error.status = 413;
-        throw error;
-    }
-    const ext = ALLOWED_MIME.get(mimetype);
-    if (!ext) {
-        const error = new Error("Unsupported media type.");
-        error.status = 415;
-        throw error;
-    }
-    return ext;
+function withStorageEnv(fn) {
+    const previous = {
+        url: process.env.SUPABASE_URL,
+        key: process.env.SUPABASE_PUBLISHABLE_KEY,
+        anon: process.env.SUPABASE_ANON_KEY,
+        fetch: globalThis.fetch,
+    };
+    process.env.SUPABASE_URL = "http://127.0.0.1:54321";
+    process.env.SUPABASE_PUBLISHABLE_KEY = "test-publishable-key";
+    delete process.env.SUPABASE_ANON_KEY;
+    return Promise.resolve()
+        .then(fn)
+        .finally(() => {
+            globalThis.fetch = previous.fetch;
+            if (previous.url === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = previous.url;
+            if (previous.key === undefined) delete process.env.SUPABASE_PUBLISHABLE_KEY; else process.env.SUPABASE_PUBLISHABLE_KEY = previous.key;
+            if (previous.anon === undefined) delete process.env.SUPABASE_ANON_KEY; else process.env.SUPABASE_ANON_KEY = previous.anon;
+        });
 }
 
-function mediaTypeFor(mimetype) {
-    if (mimetype.startsWith("image/")) return "image";
-    if (mimetype.startsWith("video/")) return "video";
-    if (mimetype.startsWith("audio/")) return "audio";
-    return "unknown";
-}
-
-function storagePath(userId, mimetype) {
-    const ext = ALLOWED_MIME.get(mimetype);
-    return `${userId}/${crypto.randomUUID()}${ext}`;
-}
-
-test("supabase storage validation: accepts valid image MIME types", () => {
-    for (const [mime, ext] of ALLOWED_MIME) {
-        if (!mime.startsWith("image/")) continue;
-        const result = validateFile({ mimetype: mime, size: 1024 });
-        assert.equal(result, ext);
-    }
+test("SupabaseStorage.validateMime accepts the allowlisted image/video/audio types", () => {
+    return withStorageEnv(() => {
+        const storage = new SupabaseStorage({ userToken: "t" });
+        for (const [mime, ext] of [
+            ["image/jpeg", ".jpg"],
+            ["image/png", ".png"],
+            ["image/webp", ".webp"],
+            ["image/gif", ".gif"],
+            ["video/mp4", ".mp4"],
+            ["video/webm", ".webm"],
+            ["audio/mpeg", ".mp3"],
+            ["audio/wav", ".wav"],
+            ["audio/ogg", ".ogg"],
+        ]) {
+            assert.equal(storage.validateMime(mime), ext);
+        }
+    });
 });
 
-test("supabase storage validation: accepts valid video MIME types", () => {
-    for (const [mime, ext] of ALLOWED_MIME) {
-        if (!mime.startsWith("video/")) continue;
-        const result = validateFile({ mimetype: mime, size: 1024 });
-        assert.equal(result, ext);
-    }
+test("SupabaseStorage.validateMime rejects unsupported types with 415", () => {
+    return withStorageEnv(() => {
+        const storage = new SupabaseStorage({ userToken: "t" });
+        for (const mime of ["application/pdf", "text/plain", "application/zip", "image/svg+xml", "", undefined]) {
+            assert.throws(
+                () => storage.validateMime(mime),
+                (error) => error.status === 415 && /Unsupported media type/.test(error.message),
+                `expected ${String(mime)} to be rejected`,
+            );
+        }
+    });
 });
 
-test("supabase storage validation: accepts valid audio MIME types", () => {
-    for (const [mime, ext] of ALLOWED_MIME) {
-        if (!mime.startsWith("audio/")) continue;
-        const result = validateFile({ mimetype: mime, size: 1024 });
-        assert.equal(result, ext);
-    }
-});
-
-test("supabase storage validation: rejects missing file", () => {
-    assert.throws(
-        () => validateFile({ mimetype: undefined, size: 1024 }),
-        (err) => err.status === 400 && err.message === "No file provided."
-    );
-});
-
-test("supabase storage validation: rejects oversized file", () => {
-    assert.throws(
-        () => validateFile({ mimetype: "image/jpeg", size: MAX_SIZE + 1 }),
-        (err) => err.status === 413 && err.message === "File too large."
-    );
-});
-
-test("supabase storage validation: accepts file at exactly max size", () => {
-    const result = validateFile({ mimetype: "image/png", size: MAX_SIZE });
-    assert.equal(result, ".png");
-});
-
-test("supabase storage validation: rejects unsupported MIME types", () => {
-    for (const mime of ["application/pdf", "text/plain", "application/zip", "image/svg+xml"]) {
+test("SupabaseStorage.validateSize enforces the 10 MiB limit", () => {
+    return withStorageEnv(() => {
+        const storage = new SupabaseStorage({ userToken: "t" });
+        assert.equal(SupabaseStorage.maxSize(), 10 * 1024 * 1024);
+        storage.validateSize(10 * 1024 * 1024);
         assert.throws(
-            () => validateFile({ mimetype: mime, size: 1024 }),
-            (err) => err.status === 415 && err.message === "Unsupported media type."
+            () => storage.validateSize(10 * 1024 * 1024 + 1),
+            (error) => error.status === 413 && /File too large/.test(error.message),
         );
-    }
+    });
 });
 
-test("supabase storage validation: rejects empty MIME type", () => {
-    assert.throws(
-        () => validateFile({ mimetype: "", size: 1024 }),
-        (err) => err.status === 400
-    );
+test("clampSignedUrlExpiresIn keeps signed URLs short-lived (default 10m, min 60s, max 7d)", () => {
+    assert.equal(SupabaseStorage.maxExpiresIn(), 60 * 60 * 24 * 7);
+    assert.equal(clampSignedUrlExpiresIn(undefined), 600);
+    assert.equal(clampSignedUrlExpiresIn(""), 600);
+    assert.equal(clampSignedUrlExpiresIn("not-a-number"), 600);
+    assert.equal(clampSignedUrlExpiresIn(0), 600);
+    assert.equal(clampSignedUrlExpiresIn(-10), 600);
+    assert.equal(clampSignedUrlExpiresIn("1"), 60);
+    assert.equal(clampSignedUrlExpiresIn("300"), 300);
+    assert.equal(clampSignedUrlExpiresIn("600"), 600);
+    assert.equal(clampSignedUrlExpiresIn("3600"), 3600);
+    assert.equal(clampSignedUrlExpiresIn("999999"), 60 * 60 * 24 * 7);
+    assert.equal(clampSignedUrlExpiresIn("604800"), 60 * 60 * 24 * 7);
+    assert.equal(clampSignedUrlExpiresIn("604801"), 60 * 60 * 24 * 7);
 });
 
-test("supabase storage media type classification", () => {
-    assert.equal(mediaTypeFor("image/jpeg"), "image");
-    assert.equal(mediaTypeFor("video/mp4"), "video");
-    assert.equal(mediaTypeFor("audio/mpeg"), "audio");
-    assert.equal(mediaTypeFor("application/pdf"), "unknown");
+test("SupabaseStorage.signUrl builds the signed URL request and accepts absolute signed URLs", () => {
+    return withStorageEnv(async () => {
+        const calls = [];
+        globalThis.fetch = async (url, options = {}) => {
+            calls.push({ url, options });
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({ signedURL: "https://signed.example/storage/v1/object/sign/media/me/a.jpg?token=xyz" }),
+            };
+        };
+        const storage = new SupabaseStorage({ userToken: "user-jwt" });
+        const url = await storage.signUrl("11111111-1111-4111-8111-111111111111/a.jpg", 120, "11111111-1111-4111-8111-111111111111");
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].options.method, "POST");
+        assert.ok(calls[0].url.includes("/storage/v1/object/sign/media/11111111-1111-4111-8111-111111111111/a.jpg"));
+        assert.equal(calls[0].options.headers.Authorization, "Bearer user-jwt");
+        assert.equal(calls[0].options.headers.apikey, "test-publishable-key");
+        assert.deepEqual(JSON.parse(calls[0].options.body), { expiresIn: 120 });
+        assert.equal(url, "https://signed.example/storage/v1/object/sign/media/me/a.jpg?token=xyz");
+    });
 });
 
-test("supabase storage path construction: per-user folder with UUID", () => {
-    const userId = "10000000-0000-4000-8000-000000000011";
-    const path = storagePath(userId, "image/png");
-    assert.ok(path.startsWith(`${userId}/`), "path must be under user folder");
-    assert.ok(path.endsWith(".png"), "path must have correct extension");
-    const parts = path.split("/");
-    assert.equal(parts.length, 2, "path must be exactly userId/uuid.ext");
-});
+test("SupabaseStorage.signUrl fails closed on foreign/oversized-path input and storage errors", () => {
+    return withStorageEnv(async () => {
+        let fetchCalls = 0;
+        globalThis.fetch = async () => {
+            fetchCalls += 1;
+            return { ok: false, status: 403, json: async () => ({}) };
+        };
+        const storage = new SupabaseStorage({ userToken: "user-jwt" });
+        await assert.rejects(
+            storage.signUrl("other-user/a.jpg", 600, "my-user"),
+            (error) => error.status === 403 && error.code === "media_path_forbidden",
+        );
+        await assert.rejects(
+            storage.signUrl("my-user/a.jpg", 600),
+            (error) => error.status === 403 && error.code === "media_path_forbidden",
+        );
+        await assert.rejects(
+            storage.signUrl("my-user/../other/a.jpg", 600, "my-user"),
+            (error) => error.status === 400 && error.code === "invalid_media_path",
+        );
+        await assert.rejects(
+            storage.signUrl("/my-user/a.jpg", 600, "my-user"),
+            (error) => error.status === 400 && error.code === "invalid_media_path",
+        );
+        assert.equal(fetchCalls, 0);
 
-test("supabase storage path construction: unique UUIDs per call", () => {
-    const userId = "10000000-0000-4000-8000-000000000011";
-    const p1 = storagePath(userId, "image/png");
-    const p2 = storagePath(userId, "image/png");
-    assert.notEqual(p1, p2, "each upload must get a unique path");
+        await assert.rejects(
+            storage.signUrl("my-user/a.jpg", 600, "my-user"),
+            (error) => error.status === 403 && error.code === "storage_sign_failed",
+        );
+        assert.equal(fetchCalls, 1);
+    });
 });

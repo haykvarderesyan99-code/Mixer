@@ -72,6 +72,12 @@ test("createNewPost bounds and validates tags and title", async () => {
 
 test("addComment validates text/IDs, returns not-found for unknown posts, and permits comments on public posts", async () => {
     const service = {
+        // The controller resolves the post through the visibility-aware lookup
+        // before creating a comment; mirror that contract in the mock.
+        async getPostForViewer(_userId, postId) {
+            if (String(postId) === "999999") return null;
+            return { id: Number(postId), authorId: 1 };
+        },
         async createComment(postId, userId, text) {
             if (postId === "999999") {
                 const error = new Error("Post not found.");

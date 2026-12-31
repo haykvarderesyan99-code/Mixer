@@ -1,3 +1,27 @@
+import { clampSignedUrlExpiresIn } from "../../lib/supabaseStorage.js";
+
+/**
+ * Resolve whether `userId` may view `post`. Returns true/false, or null when
+ * the privacy/block lookup failed (a fail-closed 503 has already been sent).
+ */
+async function canViewPost(service, userId, post, res) {
+    try {
+        return await service.canViewerAccessPost(userId, post);
+    } catch (error) {
+        console.error("Post privacy check failed.", {
+            name: error instanceof Error ? error.name : "UnknownError",
+        });
+        res.status(503).send({ message: "Post privacy could not be verified." });
+        return null;
+    }
+}
+
+/** Convert a Sequelize instance (or plain object) into a response object. */
+function toPlainPost(post) {
+    if (post && typeof post.toJSON === "function") return post.toJSON();
+    return post ?? null;
+}
+
 export class PostController {
     constructor(service, mediaService, notificationService = null) {
         this.notificationService = notificationService;
@@ -11,9 +35,11 @@ export class PostController {
         this.deletePost = this.deletePost.bind(this);
         this.updatePost = this.updatePost.bind(this);
         this.getFeed = this.getFeed.bind(this);
+        this.searchPosts = this.searchPosts.bind(this);
         this.savePost = this.savePost.bind(this);
         this.unsavePost = this.unsavePost.bind(this);
         this.getSavedPosts = this.getSavedPosts.bind(this);
+        this.signPostMedia = this.signPostMedia.bind(this);
     }
 
     async getFeed(req, res) {
@@ -23,8 +49,9 @@ export class PostController {
         const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
 
         // `?scope=following` returns the authenticated user's personalized feed:
-        // their own posts + posts from users they follow. Default preserves the
-        // existing all-public-posts contract for backward compatibility.
+        // their own posts + posts from users they follow. `?scope=mine` returns
+        // only the user's own posts (used for the profile post count). Default
+        // preserves the existing all-public-posts contract for backward compatibility.
         if (req.query.scope === "following" && typeof this.service.findFollowingAuthorIds === "function") {
             let authorIds;
             try {
@@ -36,18 +63,65 @@ export class PostController {
             return res.status(200).send({ posts: rows, limit, offset, total: count });
         }
 
-        const excludeAuthorIds = await this.service.getBlockedUserIds(req.user.id);
-        const posts = await this.service.findPosts({ limit, offset, excludeAuthorIds });
-        const total = await this.service.countPosts({ excludeAuthorIds });
-        return res.status(200).send({ posts, limit, offset, total });
+        if (req.query.scope === "mine") {
+            const { rows, count } = await this.service.findPostsByAuthors({ authorIds: [req.user.id], limit, offset });
+            return res.status(200).send({ posts: rows, limit, offset, total: count });
+        }
+
+        let posts;
+        try {
+            const excludeAuthorIds = await this.service.getBlockedUserIds(req.user.id);
+            posts = await this.service.findFeedPosts(req.user.id, {
+                limit,
+                offset,
+                following: false,
+                excludeAuthorIds,
+            });
+        } catch (error) {
+            console.error("Feed privacy check failed.", {
+                name: error instanceof Error ? error.name : "UnknownError",
+            });
+            return res.status(503).send({ message: "Feed privacy could not be verified." });
+        }
+        return res.status(200).send({ posts: posts.rows, limit, offset, total: posts.count });
+    }
+
+    async searchPosts(req, res) {
+        const { query } = req.params;
+        const rawLimit = Number.parseInt(req.query.limit, 10);
+        const rawOffset = Number.parseInt(req.query.offset, 10);
+        const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 50) : 20;
+        const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+
+        if (!query || query.trim().length === 0) {
+            return res.status(400).send({ message: "Search query is required." });
+        }
+
+        const searchPattern = `%${query.trim()}%`;
+        let posts;
+        try {
+            posts = await this.service.searchPosts(searchPattern, req.user.id, limit, offset);
+        } catch (error) {
+            console.error("Post search failed.", { name: error instanceof Error ? error.name : "UnknownError" });
+            return res.status(503).send({ message: "Post search could not be completed." });
+        }
+        return res.status(200).send({ posts: posts.rows, limit, offset, total: posts.count });
     }
 
     async getPostInfo(req, res) {
         const { postId } = req.params;
-        const postInfo = await this.service.getPostInformation(postId);
-        if (!postInfo) {
+        const post = await this.service.findPost(postId);
+        if (!post) {
             return res.status(404).send({ message: 'Post not found.' });
         }
+        const allowed = await canViewPost(this.service, req.user.id, post, res);
+        if (allowed === null) return;
+        if (!allowed) {
+            // Same response as a missing post: do not disclose that a private
+            // post exists to a viewer who is not allowed to read it.
+            return res.status(404).send({ message: 'Post not found.' });
+        }
+        const postInfo = await this.service.getPostInformation(postId);
         return res.status(200).send({ postInfo });
     }
 
@@ -105,21 +179,40 @@ export class PostController {
             parsedTags = [];
         }
 
-        const newPost = await this.service.createPost(
-            title,
-            description,
-            id,
-            postImage,
-            parsedTags,
-            location
-        );
-        const postInfo = await this.service.findPost(newPost.id);
-        // Return the cached signed URL (7-day expiry) for immediate display.
-        // Viewers can refresh via GET /posts/:postId/media/sign if expired.
-        if (postInfo && postImageUrl) {
-            postInfo = { ...postInfo, postImageUrl };
+        // Store only the durable object path; never persist a signed bearer URL.
+        let newPost;
+        try {
+            newPost = await this.service.createPost(
+                title,
+                description,
+         id,
+         postImage,
+         parsedTags,
+         location,
+         null
+            );
+        } catch (createError) {
+            // The upload already succeeded; remove the object so a failed DB
+            // write does not leave orphaned media behind.
+            if (postImage && this.mediaService?.deleteObject) {
+                try {
+             await this.mediaService.deleteObject({
+          path: postImage,
+          userId: req.supabaseUserId,
+          userToken,
+             });
+                } catch (cleanupError) {
+             console.error("Post media cleanup failed:", cleanupError?.name ?? "UnknownError");
+         }
+            }
+            throw createError;
         }
-        return res.status(201).send({ postInfo });
+        const createdPostInfo = await this.service.findPost(newPost.id);
+        // Return the durable storage path plus an ephemeral signed URL so the
+        // creator can display the image immediately. The database stores only
+        // the storage path (postImage), never a signed URL.
+        const responsePost = { ...toPlainPost(createdPostInfo), postImageUrl: postImageUrl || null };
+        return res.status(201).send({ postInfo: responsePost });
     }
 
     async updatePost(req, res) {
@@ -151,13 +244,43 @@ export class PostController {
         if (Number(post.authorId) !== Number(req.user.id)) {
             return res.status(403).send({ message: 'You can only delete your own posts.' });
         }
+        const mediaPath = post.postImage;
         await this.service.deletePost(post);
-        return res.status(200).send({ message: 'Post deleted.' });
+        // Best-effort cleanup of the private Storage object so deleting a post
+        // cannot leave an orphaned object. Failures are logged and reported
+        // honestly (mediaDeleted: false), never as a silent success.
+        let mediaDeleted = null;
+        if (mediaPath) {
+            mediaDeleted = false;
+            if (this.mediaService?.deleteObject) {
+                try {
+             const userToken = req.headers.authorization?.replace(/^Bearer\s+/i, "");
+             await this.mediaService.deleteObject({
+                 path: mediaPath,
+                 userId: req.supabaseUserId,
+          userToken,
+             });
+             mediaDeleted = true;
+                } catch (cleanupError) {
+             console.error("Post media cleanup failed:", cleanupError?.name ?? "UnknownError");
+         }
+            }
+        }
+        return res.status(200).send({ message: "Post deleted.", mediaDeleted });
     }
 
     async like(req, res) {
         const { id } = req.user;
         const { postId } = req.params;
+        const post = await this.service.findPost(postId);
+        if (!post) {
+            return res.status(404).send({ message: "Post not found." });
+        }
+        const allowed = await canViewPost(this.service, id, post, res);
+        if (allowed === null) return;
+        if (!allowed) {
+            return res.status(403).send({ message: "Forbidden." });
+        }
         const reaction = await this.service.createReaction(id, postId);
         // Notify the post author (not self) — best effort, never blocks the like.
         try {
@@ -175,6 +298,17 @@ export class PostController {
 
     async getAllLikes(req, res) {
         const { postId } = req.params;
+        const post = await this.service.findPost(postId);
+        if (!post) {
+            return res.status(404).send({ message: "Post not found." });
+        }
+        const allowed = await canViewPost(this.service, req.user.id, post, res);
+        if (allowed === null) return;
+        if (!allowed) {
+            // Do not disclose reactions (and liker identities) on posts the
+            // viewer is not allowed to read.
+            return res.status(404).send({ message: "Post not found." });
+        }
         const reactions = await this.service.findAllReactions(postId);
         return res.status(200).send({ reactions });
     }
@@ -189,7 +323,8 @@ export class PostController {
         }
         const post = await this.service.findPost(postId);
         if (!post) return res.status(404).send({ message: "Post not found." });
-        const allowed = await this.service.canViewerAccessPost(userId, post);
+        const allowed = await canViewPost(this.service, userId, post, res);
+        if (allowed === null) return;
         if (!allowed) return res.status(403).send({ message: "Forbidden." });
         await this.service.savePost(userId, postId);
         return res.status(200).send({ saved: true });
@@ -210,41 +345,56 @@ export class PostController {
         const rawOffset = Number.parseInt(req.query.offset, 10);
         const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 50) : 20;
         const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
-        const { rows, count } = await this.service.findSavedPosts(req.user.id, { limit, offset });
+        let result;
+        try {
+            result = await this.service.findSavedPosts(req.user.id, { limit, offset });
+        } catch (error) {
+            console.error("Saved posts visibility check failed.", {
+         name: error instanceof Error ? error.name : "UnknownError",
+            });
+            return res.status(503).send({ message: "Saved posts privacy could not be verified." });
+        }
+        const { rows, count } = result;
         const posts = rows.map((row) => ({ ...row.post.toJSON(), savedAt: row.createdAt }));
         return res.status(200).send({ posts, limit, offset, total: count });
     }
 
     /**
-     * Re-sign media for a post so the owner can refresh an expired signed URL.
-     * Only the post author may re-sign; extracts the storage path from the
-     * stored signed URL (or uses it directly if it is already a raw path).
+     * GET /posts/:postId/media/sign — issue a short-lived signed URL for a
+     * media object the viewer is authorized to see. The stored value is the
+     * durable object path; the signed URL is never persisted.
      */
-    async reSignPostMedia(req, res) {
-        const { postId } = req.params;
-        const post = await this.service.getPostInformation(postId);
+    async signPostMedia(req, res) {
+        const post = await this.service.findPost(req.params.postId);
         if (!post) return res.status(404).send({ message: "Post not found." });
-        if (Number(post.authorId) !== Number(req.user.id)) {
-            return res.status(403).send({ message: "You can only re-sign your own media." });
-        }
-        if (!post.postImage) {
-            return res.status(400).send({ message: "This post has no media." });
+        const allowed = await canViewPost(this.service, req.user.id, post, res);
+        if (allowed === null) return;
+        if (!allowed) return res.status(404).send({ message: "Post not found." });
+        if (!post.postImage) return res.status(400).send({ message: "This post has no media." });
+        // The object path is always the post's stored path (never a client
+        // supplied path). Under the owner-only Storage SELECT policy only the
+        // uploader (whose folder holds the object) can sign it; post visibility
+        // is necessary but not sufficient. See docs/adr/0001-media-access.md.
+        const userId = req.supabaseUserId;
+        if (typeof post.postImage !== "string" || !userId || !post.postImage.startsWith(`${userId}/`)) {
+            return res.status(403).send({
+                message: "Media from other accounts is not available yet.",
+                code: "media_owner_only",
+            });
         }
         const userToken = req.headers.authorization?.replace(/^Bearer\s+/i, "");
-        // Extract the storage path from a Supabase signed URL, or use the value
-        // directly if it is already a raw storage path.
-        let path = post.postImage;
-        const signMatch = path.match(/\/object\/sign\/media\/(.+?)\?/);
-        if (signMatch) {
-            path = decodeURIComponent(signMatch[1]);
-        }
-        const expiresIn = Number.parseInt(req.query.expiresIn, 10) || 7 * 24 * 60 * 60;
+        const expiresIn = clampSignedUrlExpiresIn(req.query.expiresIn);
         try {
-            const signedUrl = await this.mediaService.signUrl({ path, expiresIn, userToken });
-            return res.status(200).send({ url: signedUrl, path });
+            const signedUrl = await this.mediaService.signUrl({
+                path: post.postImage,
+                expiresIn,
+                userToken,
+                userId,
+            });
+            return res.status(200).send({ url: signedUrl, expiresIn });
         } catch (signError) {
             return res.status(signError?.status ?? 502).send({
-                message: signError?.message ?? "Failed to re-sign media URL.",
+                message: signError?.message ?? "Failed to create media URL.",
             });
         }
     }

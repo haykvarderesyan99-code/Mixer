@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { useUserSearch } from "../hooks/useUserSearch";
 import type { Profile } from "../types/database";
 
@@ -6,11 +6,17 @@ type Props = {
   currentUserId?: string;
   onSelect?: (profile: Profile) => void;
   placeholder?: string;
+  autoFocus?: boolean;
 };
 
-export default function UserSearch({ currentUserId, onSelect, placeholder = "Search users…" }: Props) {
+export default function UserSearch({ currentUserId, onSelect, placeholder = "Search users…", autoFocus = false }: Props) {
   const { results, loading, error, query, search, clear } = useUserSearch();
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (autoFocus) inputRef.current?.focus();
+  }, [autoFocus]);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value;
@@ -33,6 +39,7 @@ export default function UserSearch({ currentUserId, onSelect, placeholder = "Sea
       <div className="flex items-center gap-2 rounded-2xl border border-slate-700 bg-slate-800/80 px-3 py-2">
         <span className="text-slate-400">🔎</span>
         <input
+          ref={inputRef}
           type="search"
           onChange={handleChange}
           placeholder={placeholder}

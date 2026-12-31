@@ -1,25 +1,27 @@
 import { useEffect, useState } from "react";
-import ContactButton from "../src/components/ContactButton";
+import { useParams } from "react-router-dom";
 import ProfileCard from "../src/components/ProfileCard";
+import PublicProfileView from "../src/components/PublicProfileView";
 import type { ProfileData } from "../src/types";
 import { supabase, supabaseConfigured } from "../src/lib/supabase";
 import { ensureProfile } from "../src/lib/profiles";
 import type { Profile } from "../src/types/database";
 import { useAuth } from "../src/lib/auth-context";
-import { getFollowerCounts } from "../src/api";
+import { getFeed, getFollowerCounts } from "../src/api";
 
 const PROFILE_STORAGE_KEY = "mixer-profile-v1";
 const defaultProfile: ProfileData = {
-  name: "Nova Pulse",
-  handle: "@nova",
-  bio: "Building premium communities, AI-powered posts, and creative social experiences.",
-  status: "Online • creating stories",
-  email: "nova@mixer.app",
-  phone: "+1 555 0142",
+  name: "",
+  handle: "",
+  bio: "",
+  status: "Online",
+  email: "",
+  phone: "",
   avatar: null,
 };
 
 export default function ProfilePage() {
+  const { username: routeUsername } = useParams<{ username?: string }>();
   const { user, loading, configured } = useAuth();
   const [profileError, setProfileError] = useState("");
   const [profileLoading, setProfileLoading] = useState(configured);
@@ -39,6 +41,10 @@ export default function ProfilePage() {
   const [glowingFrame, setGlowingFrame] = useState(() => window.localStorage.getItem("mixer-profile-frame") === "true");
   const { legacyUserId } = useAuth();
   const [counts, setCounts] = useState<{ followers: number; following: number } | null>(null);
+  const [postCount, setPostCount] = useState<number | null>(null);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileSaveSuccess, setProfileSaveSuccess] = useState(false);
+  const [avatarUploading, setAvatarUploading] = useState(false);
 
   useEffect(() => {
     if (legacyUserId === null) return;
@@ -46,6 +52,9 @@ export default function ProfilePage() {
     getFollowerCounts(legacyUserId)
       .then((c) => { if (active) setCounts(c); })
       .catch(() => { if (active) setCounts(null); });
+    getFeed(1, 0, "mine")
+      .then((page) => { if (active) setPostCount(page.total); })
+      .catch(() => { if (active) setPostCount(null); });
     return () => { active = false; };
   }, [legacyUserId]);
 
@@ -103,7 +112,7 @@ export default function ProfilePage() {
     return () => { mounted = false; };
   }, [loading, user]);
 
-  const handleAvatarChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
 
@@ -118,7 +127,8 @@ export default function ProfilePage() {
     }
 
     if (supabaseConfigured && user) {
-      void (async () => {
+      setAvatarUploading(true);
+      try {
         setProfileError("");
         const extension = file.name.split(".").pop()?.toLowerCase() || "jpg";
         const path = `${user.id}/avatar-${Date.now()}.${extension}`;
@@ -146,7 +156,11 @@ export default function ProfilePage() {
         }
         setAvatarPath(path);
         setProfile((prev) => ({ ...prev, avatar: signed.data.signedUrl }));
-      })();
+      } catch (err) {
+        setProfileError(err instanceof Error ? err.message : "Avatar upload failed.");
+      } finally {
+        setAvatarUploading(false);
+      }
       return;
     }
     if (supabaseConfigured) {
@@ -154,48 +168,70 @@ export default function ProfilePage() {
     }
   };
 
+  // A /profile/:username route renders another user's read-only profile.
+  // The signed-in user's own profile keeps the existing /profile behavior.
+  if (routeUsername) {
+    return <PublicProfileView key={routeUsername} username={routeUsername} />;
+  }
+
   return (
     <div className="space-y-6">
       <div className="grid gap-6 xl:grid-cols-[0.95fr_0.95fr]">
-        <ProfileCard
+        {profileLoading ? (
+          <div className="rounded-[32px] border border-white/10 bg-slate-950/80 p-6 shadow-2xl shadow-black/20 flex items-center justify-center min-h-[300px]">
+            <p className="text-sm text-slate-400">Loading your profile…</p>
+          </div>
+        ) : profileError ? (
+          <div className="rounded-[32px] border border-rose-500/40 bg-rose-500/10 p-6 shadow-2xl shadow-black/20 flex flex-col items-center justify-center min-h-[300px] gap-4">
+            <p className="text-sm text-rose-300">{profileError}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setProfileError("");
+                setProfileLoading(true);
+                void supabase.auth.getUser().then(() => {
+                  // Trigger re-load by toggling loading state
+                  setProfileLoading(false);
+                });
+              }}
+              className="rounded-full border border-rose-500/60 px-4 py-2 text-sm text-rose-300 hover:bg-rose-500/10"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <ProfileCard
           name={profile.name}
           handle={profile.handle}
           bio={profile.bio}
           status={profile.status}
           avatar={profile.avatar ?? undefined}
-          onAvatarChange={handleAvatarChange}
+          onAvatarChange={avatarUploading ? undefined : handleAvatarChange}
           glowingFrame={glowingFrame}
           followers={counts ? String(counts.followers) : "—"}
           following={counts ? String(counts.following) : "—"}
-          posts="128"
-          achievements={["AI Creator", "Community Host", "Premium Member"]}
+          posts={postCount === null ? "—" : String(postCount)}
+          achievements={[]}
         />
+        )}
 
         <div className="rounded-[32px] border border-white/10 bg-slate-950/80 p-6 shadow-2xl shadow-black/20">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <p className="text-sm uppercase tracking-[0.3em] text-pink-400">Contact</p>
-              <h2 className="mt-2 text-2xl font-semibold text-white">Profile connections</h2>
+              <p className="text-sm uppercase tracking-[0.3em] text-pink-400">Account</p>
+              <h2 className="mt-2 text-2xl font-semibold text-white">Your details</h2>
             </div>
           </div>
 
-          <div className="mt-6 grid gap-3">
-            <ContactButton title="WhatsApp" subtitle="Open chat" icon="📱" href="https://wa.me/1234567890" colorClass="bg-green-600/10 border border-green-500/30" />
-            <ContactButton title="Telegram" subtitle="Open channel" icon="✈️" href="https://t.me/mixerapp" colorClass="bg-sky-500/10 border border-sky-400/30" />
-            <ContactButton title="Instagram" subtitle="View posts" icon="📸" href="https://instagram.com/mixerapp" colorClass="bg-pink-600/10 border border-pink-500/30" />
-            <ContactButton title="Discord" subtitle="Join server" icon="🎮" href="https://discord.com/invite/mixerapp" colorClass="bg-violet-600/10 border border-violet-500/30" />
-          </div>
-
           <div className="mt-6 rounded-[24px] border border-slate-800 bg-slate-900/80 p-5">
-            <p className="text-sm uppercase tracking-[0.3em] text-slate-400">Personal details</p>
-            <div className="mt-4 space-y-4">
+            <div className="space-y-4">
               <div className="rounded-3xl bg-slate-950/80 p-4 text-sm text-slate-300">
                 <p className="font-semibold text-white">Email</p>
-                <p className="mt-1">{profile.email}</p>
+                <p className="mt-1">{profile.email || "—"}</p>
               </div>
               <div className="rounded-3xl bg-slate-950/80 p-4 text-sm text-slate-300">
-                <p className="font-semibold text-white">Phone</p>
-                <p className="mt-1">{profile.phone}</p>
+                <p className="font-semibold text-white">Posts</p>
+                <p className="mt-1">{postCount === null ? "Could not load" : postCount}</p>
               </div>
             </div>
           </div>
@@ -232,14 +268,6 @@ export default function ProfilePage() {
               className="mt-2 w-full rounded-3xl border border-slate-700 bg-slate-900/80 px-4 py-3 text-white outline-none"
             />
           </label>
-          <label className="block text-sm text-slate-300">
-            Status
-            <input
-              value={profile.status}
-              onChange={(event) => setProfile((prev: ProfileData) => ({ ...prev, status: event.target.value }))}
-              className="mt-2 w-full rounded-3xl border border-slate-700 bg-slate-900/80 px-4 py-3 text-white outline-none"
-            />
-          </label>
         </div>
 
         <label className="mt-4 block text-sm text-slate-300">
@@ -252,12 +280,43 @@ export default function ProfilePage() {
         </label>
 
         <div className="mt-6 flex flex-wrap gap-3">
-          <button type="button" onClick={() => {
-            window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
-            if (supabaseConfigured && user) void supabase.from("profiles").update({ display_name: profile.name, username: profile.handle.replace(/^@/, ""), bio: profile.bio }).eq("id", user.id).then(({ error }) => { if (error) setProfileError("Profile could not be saved."); });
-          }} className="rounded-3xl bg-gradient-to-r from-indigo-500 to-pink-500 px-5 py-3 text-sm font-semibold text-white">
-            Save profile
+          <button
+            type="button"
+            disabled={profileSaving}
+            onClick={async () => {
+              setProfileSaving(true);
+              setProfileError("");
+              setProfileSaveSuccess(false);
+              try {
+                if (supabaseConfigured && user) {
+                  const { error } = await supabase
+                    .from("profiles")
+                    .update({
+                      display_name: profile.name,
+                      username: profile.handle.replace(/^@/, ""),
+                      bio: profile.bio,
+                    })
+                    .eq("id", user.id);
+                  if (error) throw error;
+                }
+                if (!supabaseConfigured) {
+                  window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+                }
+                setProfileSaveSuccess(true);
+                setTimeout(() => setProfileSaveSuccess(false), 4000);
+              } catch (err) {
+                setProfileError(err instanceof Error ? err.message : "Profile could not be saved.");
+              } finally {
+                setProfileSaving(false);
+              }
+            }}
+            className={`rounded-3xl px-5 py-3 text-sm font-semibold text-white transition ${profileSaving ? "opacity-70 cursor-not-allowed" : "bg-gradient-to-r from-indigo-500 to-pink-500 hover:opacity-95"}`}
+          >
+            {profileSaving ? "Saving…" : "Save profile"}
           </button>
+          {profileSaveSuccess && (
+            <p className="mt-2 text-sm text-emerald-300">Profile saved.</p>
+          )}
         </div>
         {profileError ? <p role="alert" className="mt-4 rounded-2xl border border-rose-400/30 bg-rose-400/10 px-4 py-3 text-sm text-rose-200">{profileError}</p> : null}
       </div>

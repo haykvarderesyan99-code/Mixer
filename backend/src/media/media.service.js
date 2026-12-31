@@ -29,10 +29,17 @@ export default function createMediaService() {
 
         /**
          * Generate a signed retrieval URL for a stored media path.
+         * `userId` (the caller's Supabase UUID) is enforced in code so only the
+         * owner's per-user folder can be signed, in addition to Storage RLS.
          */
-        async signUrl({ path, expiresIn, userToken }) {
+        async signUrl({ path, expiresIn, userToken, userId }) {
             const storage = new SupabaseStorage({ userToken });
-            return await storage.signUrl(path, expiresIn);
+            return await storage.signUrl(path, expiresIn, userId);
+        },
+
+        async deleteObject({ path, userId, userToken }) {
+            const storage = new SupabaseStorage({ userToken });
+            return await storage.deleteObject(path, userId);
         },
 
         static: {

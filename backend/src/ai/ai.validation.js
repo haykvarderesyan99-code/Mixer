@@ -3,9 +3,35 @@ import { getProvider, getModel } from "./providers.js";
 const modes = new Set(["chat", "caption", "rewrite", "summarize"]);
 const tones = new Set(["professional", "casual", "funny", "inspirational", "formal"]);
 const maxMessageCount = 20;
-const maxMessageLength = 4000;
+// Must match the persisted message cap (32,000 chars) so a long assistant reply
+// can be re-sent when the user continues the conversation.
+const maxMessageLength = 32000;
 const maxPromptLength = 8000;
-const maxHistoryLength = 32000;
+const maxHistoryLength = maxMessageCount * maxMessageLength;
+
+/**
+ * Resolve an optional provider/model selection. A provider requires an explicit
+ * registered model (never silently fall back to another provider); a model
+ * without a provider is ignored so untrusted client model fields cannot pick
+ * an engine on their own.
+ */
+function resolveProviderSelection(body) {
+    const rawProvider = body.provider;
+    const rawModel = body.model;
+    if (rawProvider === undefined || rawProvider === null || rawProvider === "") {
+        return {};
+    }
+    if (typeof rawProvider !== "string") {
+        return { error: "provider and model must be strings." };
+    }
+    if (typeof rawModel !== "string" || rawModel.trim().length === 0) {
+        return { error: "A model is required for the selected provider." };
+    }
+    const provider = getProvider(rawProvider);
+    if (!provider) return { error: "Unknown AI provider." };
+    if (!getModel(provider, rawModel)) return { error: "Unknown model for provider." };
+    return { provider: rawProvider, model: rawModel };
+}
 
 export function validateAIRequest(body) {
     if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -37,7 +63,7 @@ export function validateAIRequest(body) {
                 !message.content.trim() ||
                 message.content.length > maxMessageLength
             ) {
-                return { error: "Each message must have a supported role and non-empty content under 4,000 characters." };
+                return { error: "Each message must have a supported role and non-empty content under 32,000 characters." };
             }
 
             historyLength += message.content.length;
@@ -51,19 +77,9 @@ export function validateAIRequest(body) {
             return { error: "The latest conversation message must be from the user." };
         }
 
-        let provider;
-        let model;
-        if (body.provider !== undefined && body.model !== undefined) {
-            if (typeof body.provider !== "string" || typeof body.model !== "string") {
-                return { error: "provider and model must be strings." };
-            }
-            const p = getProvider(body.provider);
-            if (!p) return { error: "Unknown AI provider." };
-            if (!getModel(p, body.model)) return { error: "Unknown model for provider." };
-            provider = body.provider;
-            model = body.model;
-        }
-        return { data: { messages, mode, tone, ...(provider ? { provider, model } : {}) } };
+        const selection = resolveProviderSelection(body);
+        if (selection.error) return { error: selection.error };
+        return { data: { messages, mode, tone, ...selection } };
     }
 
     if (
@@ -74,17 +90,7 @@ export function validateAIRequest(body) {
         return { error: `Prompt must be non-empty and no longer than ${maxPromptLength} characters.` };
     }
 
-    let provider;
-    let model;
-    if (body.provider !== undefined && body.model !== undefined) {
-        if (typeof body.provider !== "string" || typeof body.model !== "string") {
-            return { error: "provider and model must be strings." };
-        }
-        const p = getProvider(body.provider);
-        if (!p) return { error: "Unknown AI provider." };
-        if (!getModel(p, body.model)) return { error: "Unknown model for provider." };
-        provider = body.provider;
-        model = body.model;
-    }
-    return { data: { prompt: body.prompt, mode, tone, ...(provider ? { provider, model } : {}) } };
+    const selection = resolveProviderSelection(body);
+    if (selection.error) return { error: selection.error };
+    return { data: { prompt: body.prompt, mode, tone, ...selection } };
 }

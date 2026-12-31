@@ -40,6 +40,23 @@ const router = createBrowserRouter([
         element: renderPage(() => import("./App")),
       },
       {
+        path: "explore",
+        element: renderPage(() => import("../pages/explore")),
+      },
+      {
+        path: "post/:postId",
+        element: renderPage(() => import("../pages/post")),
+      },
+      {
+        path: "notifications",
+        element: renderPage(() => import("../pages/notifications")),
+      },
+
+      {
+        path: "messages",
+        element: renderPage(() => import("../pages/messages")),
+      },
+      {
         path: "favorites",
         element: renderPage(() => import("../pages/favorites")),
       },
@@ -53,6 +70,10 @@ const router = createBrowserRouter([
       },
       {
         path: "profile",
+        element: renderPage(() => import("../pages/profile")),
+      },
+      {
+        path: "profile/:username",
         element: renderPage(() => import("../pages/profile")),
       },
       {

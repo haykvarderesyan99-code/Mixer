@@ -14,6 +14,7 @@ export type Chat = {
   created_at: string;
   direct_participant_low: string | null;
   direct_participant_high: string | null;
+  name: string | null;
 };
 export type ChatMember = {
   chat_id: string;

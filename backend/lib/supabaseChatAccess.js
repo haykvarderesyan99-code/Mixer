@@ -17,27 +17,58 @@ export function createSupabaseChatGateway({
     supabaseUrl = process.env.SUPABASE_URL,
     publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY ?? process.env.SUPABASE_ANON_KEY,
     fetcher = fetch,
+    isBlockedEitherWay = null,
 } = {}) {
+    const restRequest = async (path, { accessToken, method = "GET", body, prefer } = {}) => {
+        if (!supabaseUrl || !publishableKey) throw new Error("Supabase chat access is not configured.");
+        if (!accessToken) throw new Error("Chat authorization requires a user access token.");
+        const headers = {
+            apikey: publishableKey,
+            Authorization: `Bearer ${accessToken}`,
+            Accept: "application/json",
+        };
+        if (body !== undefined) headers["Content-Type"] = "application/json";
+        if (prefer) headers.Prefer = prefer;
+        const response = await fetcher(`${supabaseUrl.replace(/\/$/, "")}/rest/v1/${path}`, {
+            method,
+            headers,
+            body: body === undefined ? undefined : JSON.stringify(body),
+            signal: AbortSignal.timeout(5000),
+        });
+        if (!response.ok) throw new Error(`Supabase chat request failed (${response.status}).`);
+        return await response.json();
+    };
+
     return {
         async isMember({ chatId, userId, accessToken }) {
             const parsedChatId = parseSupabaseChatId(chatId);
             const parsedUserId = parseSupabaseUserId(userId);
             if (!parsedChatId || !parsedUserId || !accessToken) return false;
-            if (!supabaseUrl || !publishableKey) throw new Error("Supabase chat access is not configured.");
 
-            const base = supabaseUrl.replace(/\/$/, "");
-            const url = `${base}/rest/v1/chat_members?chat_id=eq.${encodeURIComponent(parsedChatId)}&user_id=eq.${encodeURIComponent(parsedUserId)}&select=user_id&limit=1`;
-            const response = await fetcher(url, {
-                headers: {
-                    apikey: publishableKey,
-                    Authorization: `Bearer ${accessToken}`,
-                    Accept: "application/json",
-                },
-                signal: AbortSignal.timeout(5000),
-            });
-            if (!response.ok) throw new Error(`Membership lookup failed (${response.status}).`);
-            const rows = await response.json();
-            return Array.isArray(rows) && rows.length === 1;
+            // A membership row alone is not sufficient for a 1:1 conversation:
+            // the current chat model is direct-only, and a stale/extra member row
+            // must not grant access to another user's private conversation.
+            const chatRows = await restRequest(
+                `chats?id=eq.${encodeURIComponent(parsedChatId)}&select=id,created_by,direct_participant_low,direct_participant_high&limit=1`,
+                { accessToken },
+            );
+            if (!Array.isArray(chatRows) || chatRows.length !== 1) return false;
+            const chat = chatRows[0];
+            const low = parseSupabaseUserId(chat.direct_participant_low);
+            const high = parseSupabaseUserId(chat.direct_participant_high);
+            if (!low || !high || low === high || (parsedUserId !== low && parsedUserId !== high)) return false;
+
+            const memberRows = await restRequest(
+                `chat_members?chat_id=eq.${encodeURIComponent(parsedChatId)}&user_id=eq.${encodeURIComponent(parsedUserId)}&select=user_id&limit=1`,
+                { accessToken },
+            );
+            if (!Array.isArray(memberRows) || memberRows.length !== 1) return false;
+
+            if (typeof isBlockedEitherWay === "function") {
+                const otherUserId = parsedUserId === low ? high : low;
+                if (await isBlockedEitherWay({ blockerUserId: parsedUserId, blockedUserId: otherUserId })) return false;
+            }
+            return true;
         },
 
         async createMessage({ chatId, userId, accessToken, text }) {
@@ -47,24 +78,16 @@ export function createSupabaseChatGateway({
             if (typeof text !== "string" || !text.trim() || text.trim().length > 4096) return null;
             if (!supabaseUrl || !publishableKey) throw new Error("Supabase chat access is not configured.");
 
-            const response = await fetcher(`${supabaseUrl.replace(/\/$/, "")}/rest/v1/messages`, {
+            const rows = await restRequest("messages", {
                 method: "POST",
-                headers: {
-                    apikey: publishableKey,
-                    Authorization: `Bearer ${accessToken}`,
-                    "Content-Type": "application/json",
-                    Accept: "application/json",
-                    Prefer: "return=representation",
-                },
-                body: JSON.stringify({
+                accessToken,
+                prefer: "return=representation",
+                body: {
                     chat_id: parsedChatId,
                     sender_id: parsedUserId,
                     content: text.trim(),
-                }),
-                signal: AbortSignal.timeout(5000),
+                },
             });
-            if (!response.ok) throw new Error(`Message persistence failed (${response.status}).`);
-            const rows = await response.json();
             return Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
         },
     };

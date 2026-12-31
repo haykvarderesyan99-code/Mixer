@@ -39,13 +39,40 @@ test("rejects system-role injection and oversized conversation histories", () =>
 
     assert.match(
         validateAIRequest({
-            messages: [{ role: "user", content: "x".repeat(8001) }],
+            messages: [{ role: "user", content: "x".repeat(32001) }],
         }).error,
-        /4,000 characters/,
+        /32,000 characters/,
     );
+});
+
+test("accepts continuing a conversation with a long persisted assistant reply", () => {
+    const result = validateAIRequest({
+        messages: [
+            { role: "user", content: "Explain something" },
+            { role: "assistant", content: "a".repeat(12000) },
+            { role: "user", content: "Continue" },
+        ],
+        mode: "chat",
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.data.messages.length, 3);
 });
 
 test("rejects unsupported modes and empty prompts", () => {
     assert.match(validateAIRequest({ prompt: "hello", mode: "tool" }).error, /Unsupported AI mode/);
     assert.match(validateAIRequest({ prompt: "  " }).error, /non-empty/);
+});
+
+test("requires a registered model when a provider is selected", () => {
+    assert.match(validateAIRequest({ prompt: "hello", provider: "deepseek" }).error, /model is required/i);
+    assert.match(validateAIRequest({ prompt: "hello", provider: "deepseek", model: "" }).error, /model is required/i);
+    assert.match(validateAIRequest({ prompt: "hello", provider: "nope", model: "x" }).error, /Unknown AI provider/);
+    assert.match(validateAIRequest({ prompt: "hello", provider: "deepseek", model: "nope" }).error, /Unknown model/);
+    const valid = validateAIRequest({ prompt: "hello", provider: "deepseek", model: "deepseek-flash" });
+    assert.equal(valid.data.provider, "deepseek");
+    assert.equal(valid.data.model, "deepseek-flash");
+    assert.match(
+        validateAIRequest({ messages: [{ role: "user", content: "hi" }], provider: "deepseek" }).error,
+        /model is required/i,
+    );
 });

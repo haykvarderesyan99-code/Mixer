@@ -10,6 +10,7 @@ import { aiRouter } from "../src/ai/ai.router.js";
 import { callsRouter } from "../src/calls/calls.router.js";
 import { mediaRouter } from "../src/media/media.router.js";
 import { academyRouter } from "../src/academy/academy.router.js";
+import { groupsRouter } from "../src/groups/groups.router.js";
 
 export default function (app) {
     app.use('/auth', authRouter);
@@ -24,4 +25,5 @@ export default function (app) {
     app.use("/calls", callsRouter);
     app.use("/media", mediaRouter);
     app.use("/academy", academyRouter);
+    app.use("/groups", groupsRouter);
 }

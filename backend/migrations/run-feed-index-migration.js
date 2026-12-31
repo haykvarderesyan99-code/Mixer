@@ -1,6 +1,7 @@
 import sqlite3 from "sqlite3";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { configureMigrationDatabase } from "./sqliteMigrationHelpers.js";
 
 /**
  * Additive, idempotent feed-pagination index for the persistent social feed.
@@ -12,6 +13,7 @@ export function applyFeedIndexMigration(databasePath) {
     return new Promise((resolve, reject) => {
         const db = new sqlite3.Database(databasePath, (openError) => {
             if (openError) return reject(openError);
+            configureMigrationDatabase(db);
             db.serialize(() => {
                 db.run(
                     "create index if not exists posts_author_created_idx on Posts(authorId, createdAt)",

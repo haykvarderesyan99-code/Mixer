@@ -31,6 +31,10 @@ accountRouter.patch("/bio", accountLimiter, updateBioValidator, accountControlle
 
 accountRouter.patch("/theme", accountLimiter, accountController.updateTheme);
 
+accountRouter.get("/settings", accountLimiter, accountController.getUserSettings);
+
+accountRouter.patch("/settings", accountLimiter, accountController.updateUserSettings);
+
 accountRouter.delete(
     "/",
     accountLimiter,
